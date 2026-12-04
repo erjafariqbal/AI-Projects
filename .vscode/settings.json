@@ -1,0 +1,4 @@
+{
+    "python.defaultInterpreterPath": "/Users/zafariqbal/aienv/bin/python",
+    "python.analysis.extraPaths": ["${workspaceFolder}"]
+}
