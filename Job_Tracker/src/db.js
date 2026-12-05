@@ -24,6 +24,13 @@ export async function putJob(job) {
   await (await dbPromise).put('jobs', job)
 }
 
+// Adds several jobs in one transaction (Telegram leads).
+export async function putJobs(jobs) {
+  const tx = (await dbPromise).transaction('jobs', 'readwrite')
+  jobs.forEach(job => tx.store.put(job))
+  await tx.done
+}
+
 export async function getJob(id) {
   return (await dbPromise).get('jobs', id)
 }

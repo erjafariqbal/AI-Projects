@@ -14,6 +14,7 @@ import {
 import { formatDay } from './dates'
 import { disconnectGoogle, useGoogle } from './google'
 import { ResumeUploadButton, ResumeUploadStatus, useResumeUpload } from './ResumeUpload'
+import TelegramSection from './TelegramSection'
 import { ConnectButton, Modal } from './ui'
 
 const formatSize = bytes =>
@@ -30,6 +31,7 @@ export default function GooglePanel({
   onDriveFolder,
   onRenameResume,
   onDeleteResume,
+  telegram,
   onClose,
 }) {
   const [renaming, setRenaming] = useState(null) // { id, name }
@@ -216,6 +218,8 @@ export default function GooglePanel({
           Your jobs are saved in this browser. Use Export on the toolbar for an offline backup.
         </p>
       </section>
+
+      {telegram && <TelegramSection telegram={telegram} jobs={jobs} />}
     </Modal>
   )
 }

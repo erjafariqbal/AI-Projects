@@ -43,9 +43,11 @@ The single reference for building, changing and deploying the Job Tracker. It co
 
 A **local-first Job Tracker**: a single-page **React** app built with **Vite**. All job data persists in the browser in **IndexedDB** (via the `idb` library). There is no backend server.
 
-The only external service is **Google**, signed in with the user's own account:
-- **Google Drive** stores resume files and an optional backup of the job data.
-- **Google Calendar** (optional) holds interview events with email reminders.
+External services:
+- **Google**, signed in with the user's own account:
+  - **Google Drive** stores resume files and an optional backup of the job data.
+  - **Google Calendar** (optional) holds interview events with email reminders.
+- **Telegram Bot API** (optional, added 5 Dec 2026): reads job posts from the user's private Telegram channel and adds them to Wishlist (§19). Off unless configured.
 
 Two views, using `react-router-dom`: **Board** (`/`) and **Report** (`/report`).
 
@@ -71,6 +73,9 @@ Two views, using `react-router-dom`: **Board** (`/`) and **Report** (`/report`).
 | Follow-up since | Date (`followUpSince`) | Auto-filled with today when a follow-up link is first added. **Editable**; may be a past date, never a future date. The Pending day count starts from this date |
 | Follow-up log | Array of `{ status, comment, at }` | Comments from the Follow-up pop-up, newest first |
 | Interviews | Array of `{ stage, startTime, timeZone, durationMins, addToCalendar, synced, calendarEventId, calendarId, htmlLink, syncedAs, syncError }` | **Optional.** One entry per interview round. `startTime` is ISO 8601; `timeZone` is an IANA name such as `Asia/Kolkata` or `Asia/Dubai` |
+| `telegramMessageId` | Number | **Optional.** Only on cards added from Telegram (§19). Used to skip duplicates |
+| `telegramSource` | Text | **Optional.** Forwarded-from name, else the channel title |
+| `needsDetails` | Boolean | **Optional.** `true` while Company or Role still reads "Needs details"; shows the badge on the card |
 
 ### Resume
 
@@ -87,8 +92,11 @@ Two views, using `react-router-dom`: **Board** (`/`) and **Report** (`/report`).
 - `jobs`
 - `resumes`
 - `settings`: theme, Drive folder ID, last backup time, `useGoogleCalendar` (on/off), "Job Interviews" calendar ID, last "Add to Google Calendar" choice (`lastAddToCalendar`), Interview column "show all stages" choice (`showAllStages`, off by default), `driveFolderId`, `calendarId`, `pendingEventDeletes` (calendar events still to be removed). `useGoogleCalendar` is no longer used
+  - Telegram (§19): `telegram` = `{ offset, lastChecked, added, migratedFrom, migratedChatId }`, `telegramAutoCheck` (minutes, 0 = Off), `telegramLease` (one-tab lease when the Web Locks API is missing)
+- The database stays at **version 2**: no new stores or indexes. New data goes in optional job fields and settings values only.
 
 JSON Export / Import and Drive backups include interviews and resumes. Older data without these fields must still load.
+- Export carries the Telegram job fields. Telegram settings and the bot token are **never** exported, imported or backed up, and an import never changes the Telegram offset.
 
 ---
 
@@ -320,9 +328,10 @@ Everything in this section is **optional**. A job can sit in any Interview sub-s
 - **`lucide-react`** for clean, SF Symbols-like line icons
 - **`react-router-dom`** for the Board and Report views
 - **`jspdf`** + **`jspdf-autotable`** for the PDF report
-- No backend or database server. Job data stays in IndexedDB. The only external service is Google (`drive.file` for resumes and backup, `userinfo.email` to show the account, optional `calendar.app.created` for interview events).
+- No backend or database server. Job data stays in IndexedDB. External services: Google (`drive.file` for resumes and backup, `userinfo.email` to show the account, optional `calendar.app.created` for interview events) and, optionally, the Telegram Bot API (§19). No proxy or server for Telegram.
 - Google Calendar and Drive are called with `fetch` against their REST APIs using the in-memory access token. No extra Google client library.
 - Responsive layout, usable on laptop and tablet.
+- Tests: `npm test` runs `tests/*.test.mjs` with Node's built-in test runner (no test library). Browser checks use Playwright from outside the project; it is not a project dependency.
 
 ---
 
@@ -332,6 +341,10 @@ Everything in this section is **optional**. A job can sit in any Interview sub-s
 
 ```
 VITE_GOOGLE_CLIENT_ID=PASTE_YOUR_REAL_CLIENT_ID_HERE
+VITE_TELEGRAM_BOT_TOKEN=...        # optional, §19
+VITE_TELEGRAM_CHAT_ID=-100...      # optional, §19
+VITE_TELEGRAM_LINK_BASE=https://t.me/c/...
+VITE_TELEGRAM_AUTO_CHECK_MINUTES=15
 ```
 
 Vite reads env files only from the project folder (`Job_Tracker`). A value in `AIProject/.env` is not picked up.
@@ -340,7 +353,15 @@ Vite reads env files only from the project folder (`Job_Tracker`). A value in `A
 
 ```
 VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+VITE_TELEGRAM_BOT_TOKEN=your-bot-token-from-BotFather
+VITE_TELEGRAM_CHAT_ID=-100xxxxxxxxxx
+VITE_TELEGRAM_LINK_BASE=https://t.me/c/xxxxxxxxxx
+VITE_TELEGRAM_AUTO_CHECK_MINUTES=15
 ```
+
+- `.env.example` exists since 5 Dec 2026, but the `.env*` rule in `.gitignore` also ignores it. It is committed only once `!.env.example` is added to `.gitignore` (open decision, §18).
+- **Every `VITE_*` value is copied into the JavaScript the browser downloads.** A build made with `VITE_TELEGRAM_BOT_TOKEN` set contains the token in plain text (a local `dist/` does). Never set the Telegram token in Vercel: anyone opening the site could read it.
+- Process environment variables override `.env.local`, including empty values. Test servers use this to run with a fake or empty token.
 
 `vite.config.js` locks the port so the Google authorized origin always matches:
 
@@ -356,7 +377,7 @@ export default defineConfig({
 
 - `.gitignore` must include `node_modules`, `dist` and `*.local`.
 - `vercel.json` has a rewrite to `index.html` so refreshing `/report` works on Vercel.
-- `.vercelignore` keeps `docs` out of the Vercel upload.
+- `.vercelignore` keeps `docs` out of the Vercel upload. Vercel's own default ignore list already leaves out `.env.local`, `.env.*.local`, `.vercel` and `node_modules`. `dist/` **is** uploaded, so it must not contain a token when deploying (§16).
 - Google Cloud authorized JavaScript origins: `http://localhost:6266` and `https://jafar-job-tracker.vercel.app`, exact match, no trailing slash.
 - Google Cloud: **Google Drive API** and **Google Calendar API** must be enabled.
 - Google Cloud **Data Access** must list `.../auth/drive.file`, `.../auth/userinfo.email` and `.../auth/calendar.app.created` (`.../auth/userinfo.profile` is optional).
@@ -415,6 +436,7 @@ Used as the glowing left-border accent and soft tint on cards, a coloured top ed
 - **Cards:** company, role, "Resume added" pill, salary, "X days ago" and a LinkedIn icon button.
   - Interview cards add a **stage pill** (click it to change the sub-stage from a small menu; On Hold shows a grey pause icon) and, below it, the interview date box or an "Add date" button.
   - Follow-up cards add the Pending badge, source chip and latest comment.
+  - Cards added from Telegram with missing details show an amber **"Needs details"** pill (§19).
   - Hover lifts the card (`scale 1.02`, 3px up) with a shadow in its status colour; press scales to `0.98`.
 - **Summary strip:** glass panel with the period segmented control, date range, 6 tiles and View Report. Each tile has a coloured gradient fill and icon, the number pops when it changes, and Response rate has a progress bar.
 - **Add/Edit form:** iOS **bottom sheet** on tablet (slides up, with a grabber) and a centred glass modal on laptop; the backdrop dims and blurs the board.
@@ -422,7 +444,7 @@ Used as the glowing left-border accent and soft tint on cards, a coloured top ed
   - Inputs grouped like iOS Settings (inset grouped rows with hairline separators).
   - Rows: Company, Role, LinkedIn URL, Follow-up link (with the detected source chip), Follow-up since (once a link is entered), Resume used (dropdown + Upload), Date applied, Salary, Status (segmented control), Interview stage (only when Status is Interview), Interview date / Time / Time zone (only when Status is Interview, optional), Add to Google Calendar switch (off by default), Notes.
 - **Follow-up pop-up** and **Interview pop-up:** centred glass dialogs over a dimmed board (§8, §9).
-- **Google Drive, Calendar & Resumes panel:** centred glass panel (§10).
+- **Google Drive, Calendar & Resumes panel:** centred glass panel (§10). It is also the app's settings panel: a **Telegram** section sits at the bottom, after Backup (§19).
 - **Delete confirmation:** iOS alert with a red destructive **Delete** and a bold **Cancel**.
 - **Buttons:** primary = glossy pill (iOS blue in light mode, violet-to-blue in dark) with a light sweep on hover; secondary = glass pill that lifts on hover; destructive = red text / pill. Segmented controls have a white thumb in light mode and a gradient thumb in dark.
 - **Floating action button:** round glass "+" bottom-right on tablet for quick add.
@@ -467,6 +489,7 @@ Screens are captured from the running app with **demo data only** (fictional com
 - `docs/design/previous_2026-12-03/`: the screens, PDF and README from before the vibrant restyle.
 - When screens change, regenerate the images, the PDF and the README together.
 - Keep `docs` out of the Vercel upload (`.vercelignore`).
+- Not regenerated for Telegram leads (5 Dec 2026): `07_Google_Panel.png` no longer shows the whole panel (the Telegram section is missing) and the Wishlist cards don't show the "Needs details" pill. Regenerate only when the user asks.
 
 ---
 
@@ -474,14 +497,18 @@ Screens are captured from the running app with **demo data only** (fictional com
 
 All must pass. If any fails, stop and report; don't deploy.
 
-1. `npm run build` finishes with **no errors**.
-2. All automatic acceptance tests **pass** (§17).
+1. `npm run build` finishes with **no errors**. (The "chunks larger than 500 kB" warning is old and expected.)
+2. `npm test` passes, and all automatic acceptance tests **pass** (§17).
 3. On `http://localhost:6266`:
    - Existing jobs are still there.
    - Add, edit, delete and drag still work.
    - "Add date" appears on Interview cards and opens the pop-up.
    - Clicking Date opens a calendar; clicking Time opens a time picker.
    - A saved interview date shows on the card and stays after a page refresh.
+   - The Telegram section works, or shows "Telegram not configured".
+   - No console errors.
+4. Browser tests never use the real bot token: start the test server with a fake token (or empty values) and answer every `api.telegram.org` request with a mock. A real check would confirm (consume) real posts in a throwaway browser.
+5. Stop every test server afterwards and confirm port 6266 is free; a leftover server makes later results invalid.
 
 ---
 
@@ -489,7 +516,11 @@ All must pass. If any fails, stop and report; don't deploy.
 
 Only when the user says **"deploy"**.
 
-1. From the project folder, run `vercel deploy --prod`.
+1. Before uploading:
+   - Confirm `.env.local` stays out of the upload (Vercel's default ignore list covers it).
+   - Rebuild `dist/` without the token (`VITE_TELEGRAM_BOT_TOKEN= VITE_TELEGRAM_CHAT_ID= VITE_TELEGRAM_LINK_BASE= npm run build`), because `dist/` is uploaded. Check that no uploadable file contains a token pattern (digits, a colon, then 35 letters/digits/`-`/`_`); the fake token in `tests/` is the only expected match.
+   - List Vercel's environment variable **names** (`vercel env ls`) to confirm no Telegram token is there. Don't change them.
+2. From the project folder, run `vercel deploy --prod` (remote build only; never deploy a locally built `dist`, never `--prebuilt`).
 2. **Don't change** Vercel project settings, the domain or environment variables. Don't create a new Vercel project. `VITE_GOOGLE_CLIENT_ID` is set in Vercel for Production (added 4 Dec 2026, §12).
 3. The production URL must be **https://jafar-job-tracker.vercel.app**. If the CLI shows a different "Aliased" URL, stop and report it.
 4. Git: don't commit, push or switch branches unless the user asks. (An earlier checklist merged `feature/interview-calendar` into `main` before deploying. Only do that when the user asks for it.)
@@ -498,7 +529,9 @@ Only when the user says **"deploy"**.
 - https://jafar-job-tracker.vercel.app loads with no console errors.
 - Refreshing on `/report` still loads (no 404).
 - Interview cards show "Add date"; the date and time pickers open.
-- Mark Google sign-in, Drive and Calendar as **"Needs manual test"**. The user tests them.
+- Download **every** live JavaScript file and search them for the token pattern. Report only Pass/Fail and never print a match. If a token is found, run `vercel rollback` at once and tell the user to revoke the token in BotFather. Note: `vercel.json` rewrites unknown paths to `index.html` with status 200, so take chunk names from the live files themselves and discard any "JS" download that is really HTML.
+- The Telegram section shows "Telegram not configured" and the site makes no Telegram requests.
+- Mark Google sign-in, Drive, Calendar and the real Telegram check as **"Needs manual test"**. The user tests them.
 
 ### If something breaks after deploy
 - Roll back immediately to the previous working deployment: `vercel rollback`.
@@ -547,28 +580,40 @@ Only when the user says **"deploy"**.
 - [ ] The app works with Google Drive disconnected
 - [ ] Light and dark mode are both readable; animations stop with "Reduce motion" on
 - [ ] Runs on `http://localhost:6266`; `/report` survives a refresh on Vercel; the Client Secret appears nowhere in the code
+- [ ] Telegram not configured: no Telegram requests, no Telegram timers, no console errors; "Telegram not configured" only in its settings section
+- [ ] The Workable sample caption becomes "Accurant International / Remote QA Engineer In India" in Wishlist, with the link in the URL field and no follow-up
+- [ ] An image-only post becomes a "Needs details" card with the t.me message link; editing both fields removes the badge
+- [ ] Hidden links (`text_link`) are found; several links give one card; edited posts, plain chat and other chats are ignored; duplicates are skipped
+- [ ] A backlog of more than 100 updates is read in full; the offset is saved only after the cards are written
+- [ ] 401 and 409 pause checking and show the error; Delete webhook only after confirmation; 429 waits `retry_after`; network errors and `migrate_to_chat_id` are handled
+- [ ] Detect chat sends no offset and changes nothing
+- [ ] Two tabs never poll at the same time (no 409)
+- [ ] Export carries the Telegram job fields but never the token or Telegram settings; old export files still import
+- [ ] The live JavaScript contains no bot token
 
 ---
 
-## 18. Current status (4 Dec 2026)
+## 18. Current status (5 Dec 2026)
 
 ### Live release
-- https://jafar-job-tracker.vercel.app, deployed 4 Dec 2026, 7:10 AM IST (`jafar-job-tracker-4etk2rlg5`). Bubbles removed, calm light mode, mouse-following glass reflection; dark mode otherwise unchanged.
-- Previous release, for `vercel rollback`: `jafar-job-tracker-c1ejf87po` (4 Dec, 1:46 AM IST), the brighter version with bubbles. Same database version (2). The one before the restyle is `jafar-job-tracker-q0820v6b4`.
+- https://jafar-job-tracker.vercel.app, deployed **5 Dec 2026, 5:01 PM IST** (`jafar-job-tracker-5cky1v2oq`). Adds Telegram leads (§19). On the live site Telegram shows "Telegram not configured", because Vercel has no Telegram variables (on purpose, §12).
+- Previous release, for `vercel rollback`: `jafar-job-tracker-4etk2rlg5` (4 Dec, 7:10 AM IST): bubbles removed, calm light mode. Same database version (2). Before that: `jafar-job-tracker-c1ejf87po` (4 Dec, 1:46 AM IST), then `jafar-job-tracker-q0820v6b4` (before the restyle).
 - Don't go back to the 10:10 PM release of 3 Dec (`jafar-job-tracker-r19coso1i`): it opens database version 1, so jobs would not load in browsers already on version 2.
+- Git: the Telegram changes are **not committed**. They are in the working folder on branch `job-tracker`; the user commits and pushes.
 
-### Verification after deployment (live site, 4 Dec 2026)
-- A local build matches the live files.
-- **Pass:** 40 app checks (Chrome three times, WebKit once); 71 checks for upload, Calendar and required fields; 53 feature checks; 18 sign-in checks; 16 resume-pill checks; 18 look-and-motion checks (including Reduce motion and layout at 390–1920 px). Real Google sign-in page opens.
-- **Contrast:** 66 sampled texts on the board and report, light and dark, meet WCAG AA. Pop-ups were not sampled.
-- Frame rate matched the previous release (both capped at 30 fps; the Mac was in Low Power Mode when checked afterwards).
-- Drive and Calendar are tested with a **stand-in for Google**.
-- **Needs manual test:** how both themes look and feel to the user, real sign-in, resume upload, calendar events and reminder, the user’s own saved jobs, and Safari.
-- Test note: in a 1440 px window the six columns are wider than the screen and dragging near an edge scrolls the board; the test scripts reset that scroll before each drag. The first live run failed for this reason, as did the previous release.
-- Known limit: reloading within a few milliseconds of clicking "Stages ▾" can lose that choice.
+### Verification (5 Dec 2026)
+- **Before deploying, all Pass:** `npm run build`; `npm test` 23/23 (mocked Telegram); 83 browser checks on `http://localhost:6266` with a fake token and mocked Telegram and Google (Telegram flows, not configured, token without chat id, §15 checks, Export/Import, two tabs).
+- **Upload, Pass:** `.env.local` excluded by Vercel's defaults; `dist/` rebuilt without the token; only `VITE_GOOGLE_CLIENT_ID` is set in Vercel.
+- **Live site, all Pass:** alias is https://jafar-job-tracker.vercel.app; no token in any of the 6 live JavaScript files; `/` and `/report` (direct visit) load with no console errors; Interview "Add date" and the date/time pickers work; Telegram shows "Telegram not configured" and makes no requests.
+- Telegram's Bot API allows browser calls for plain GET requests (`access-control-allow-origin: *`) but answers preflight requests with 501, so the app sends only plain GETs with query parameters.
+- Earlier (4 Dec): 40 app checks, 71 upload/Calendar/required-field checks, 53 feature checks, 18 sign-in checks, 16 resume-pill checks, 18 look-and-motion checks; contrast of 66 sampled texts meets WCAG AA (pop-ups not sampled).
+- **Needs manual test:** the real Telegram check with the user's token (local only; the first check imports the posts from about the last 24 hours, so delete any test cards afterwards); real Google sign-in, Drive and Calendar; how both themes look and feel; the user's own saved jobs; Safari.
+- Test notes: in a 1440 px window the six columns are wider than the screen and dragging near an edge scrolls the board; tests use 1920 px or reset the scroll. Known limit: reloading within a few milliseconds of clicking "Stages ▾" can lose that choice.
 
 ### Configuration
 - `VITE_GOOGLE_CLIENT_ID` is set in `Job_Tracker/.env.local` and in Vercel (Production).
+- The four `VITE_TELEGRAM_*` values are set in `Job_Tracker/.env.local` only. Keep them out of Vercel (§12).
+- `.vercelignore` lists only `docs`; Vercel's defaults cover `.env.local`.
 - The Google Cloud settings in §12 (Drive API, Calendar API, scopes, test user) have not been checked.
 
 ### Built
@@ -579,17 +624,62 @@ Only when the user says **"deploy"**.
 - Report page with PDF export
 - Calm light and vivid dark themes, live background, JSON export/import
 - Google sign-in, resume upload to `Job_Tracker_Resumes`, and Calendar sync (create, update, delete, On Hold question, retry)
+- Telegram leads (§19): automatic Wishlist cards, "Needs details" badge, Telegram settings section, `npm test`
+- `.env.example` (ignored by Git until `!.env.example` is added to `.gitignore`)
 
 ### Not built yet
 - Drive backup / restore.
 - Deleting a resume from Google Drive (the option is disabled).
 - Updating an event title when only the interview stage changes (§9).
-- `.env.example` (§12).
 - A favicon (local servers report a 404 for `/favicon.ico`).
 
+### Open decisions (waiting for the user)
+1. **Telegram in production.** Setting `VITE_TELEGRAM_BOT_TOKEN` in Vercel would make the token public. Recommended: keep Telegram local-only.
+2. **`.env.example` in Git.** Add `!.env.example` to `.gitignore` so it can be committed.
+3. **Link icon on cards.** The "LinkedIn URL" field accepts any link, but cards always show a LinkedIn icon labelled "Open LinkedIn job", which mislabels Workable, Lever and t.me links. Proposed fix: LinkedIn icon only for linkedin.com, otherwise a plain link icon labelled "Open job link". Not applied.
+
 ### Design screens
-- Regenerated from the live site on 4 Dec 2026 with fictional demo data (§14). `07_Google_Panel.png` shows the not-connected state.
+- Regenerated from the live site on 4 Dec 2026 with fictional demo data (§14). `07_Google_Panel.png` shows the not-connected state and does not include the Telegram section (5 Dec).
 
 ### Differences from §11
 - Styling is plain CSS, not Tailwind.
 - `framer-motion` animates pop-ups in, but not out.
+
+---
+
+## 19. Telegram leads (added 5 Dec 2026)
+
+Job posts in the user's **private Telegram channel** are added to **Wishlist** automatically, with no Add/Save step. The bot is an admin of the channel. Code: `src/telegram.js` (logic, no React), `src/useTelegram.js` (timers and wiring), `src/TelegramSection.jsx` (settings). Tests: `tests/telegram.test.mjs`.
+
+### Configuration
+- `VITE_TELEGRAM_BOT_TOKEN`, `VITE_TELEGRAM_CHAT_ID` (e.g. `-100…`), `VITE_TELEGRAM_LINK_BASE` (e.g. `https://t.me/c/<id>`), `VITE_TELEGRAM_AUTO_CHECK_MINUTES` (default 15), read with `import.meta.env`.
+- **Fully off when the token or the chat id is missing:** no network calls, no timers, no console errors; "Telegram not configured" shows only in the Telegram settings section. Everything else behaves exactly as before.
+- Token: never logged, stored, exported or backed up. Settings show "Using token from environment". With no env token, a token can be pasted in Settings and is kept in memory for the session only. Every error text replaces `/bot<token>/` with `/bot***/`.
+
+### Checking
+- `getUpdates` with `offset`, `limit=100`, `timeout=0` and `allowed_updates=["message","channel_post"]`. `channel_post` is treated exactly like `message`. Edited posts are ignored. Only posts from the configured chat (or its migrated supergroup) are read.
+- Runs on app load, when the tab becomes visible again, and every N minutes while the app is open (**Auto-check:** Off / 5 / 15 / 30; saved in settings and overriding the env default). Never two checks at once; timers are cleared on unmount.
+- **One tab at a time:** each check runs inside `navigator.locks.request(..., { ifAvailable: true })`; without Web Locks, a timestamped lease in the settings store. A second tab skips silently; no 409.
+- **Order:** fetch a page of updates → write all new cards to IndexedDB → only then save the new offset. Repeat while 100 updates come back, so a backlog is read in full. A failure between the two steps repeats the page; duplicates are skipped.
+- **Errors:** 401 (or 404) and 409 pause the timer and show the error in Settings. A 409 caused by a webhook offers **Delete webhook…**, which runs only after confirmation. 429 waits `retry_after` and then retries. Network errors and empty results are handled. `migrate_to_chat_id` (group → supergroup) is saved and the new chat is read; Settings asks to update `VITE_TELEGRAM_CHAT_ID`.
+- **Detect chat** calls `getUpdates` without an offset, lists the chats seen (title, type, id) and confirms or processes nothing.
+- First run imports the posts Telegram still holds (about the last 24 hours) once. Telegram keeps updates for about 24 hours, so the app must be opened at least once a day.
+
+### Which posts become cards
+- A **job lead** has a URL, a "Company" / "Role" / "Job Title" line, or an image. Plain chat messages are ignored.
+- **Links:** from the text and from `url` and `text_link` (hidden hyperlink) entities. Several links → **one** card with the first non-Telegram link. `utm_*` parameters are stripped.
+- **Company and Role:** from "Company:" / "Client:" / "Role:" / "Job Title:" lines (a leading emoji or bullet is allowed); else from the link slug, split on `-at-` (e.g. `.../remote-qa-engineer-in-india-at-accurant-international` → Role "Remote QA Engineer In India", Company "Accurant International"), dropping id-like parts and title-casing (QA, SDET and similar stay upper case); else the company from the hiring platform's subdomain or first path segment (Freshteam, Workable, Lever, Greenhouse, Ashby and others). A subdomain such as `remotestar-team` gives "Remotestar", because the capital S can't be inferred. Filler captions such as "Photo from <name>" are ignored.
+- **URL field** (the existing LinkedIn URL field) = the job link; with no link, `VITE_TELEGRAM_LINK_BASE/<message_id>`. The Follow-up link and Follow-up since are **never** filled, so no Pending badge appears on Wishlist cards (§8).
+- **Salary** only from a "Salary" line. **Resume used** = None. **Status** = Wishlist. Date applied and the first history entry are the same as for a job added from the form.
+- **Notes** = "Source: Telegram channel" (or "Source: <forwarded-from name> (Telegram)") plus the first 200 characters of the post.
+- **Missing Company or Role** (e.g. an image-only post): the card is still created with "Needs details" in the missing field(s) and a **Needs details** badge. The badge disappears once both fields are saved with other text. Only Telegram cards bypass the required-field rule; the New Job / Edit Job / quick-add forms still require Company and Role.
+- **Duplicates:** skipped when the normalised link (no tracking, no `www`, no trailing slash, no `#`) already exists; with no link, when the same `telegramMessageId` is stored.
+- Telegram cards are normal cards: editable, draggable, deletable and counted in the Summary and Report.
+
+### Settings section "Telegram" (bottom of the Google panel)
+- Status ("Watching your Telegram channel", "Checking Telegram…", "Telegram paused" or "Telegram not configured"), **Detect chat** and **Check now** buttons.
+- Bot token row ("Using token from environment", or a field to paste a token for the session).
+- Auto-check segmented control: Off / 5 min / 15 min / 30 min.
+- "Last checked: <time>" and "N added automatically · N need details".
+- Errors appear in the section with the existing row-error style.
+

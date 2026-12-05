@@ -45,6 +45,11 @@ export function useTrackerData() {
     setState(s => ({ ...s, jobs: upsert(s.jobs, job) }))
   }, [])
 
+  const addJobs = useCallback(async jobs => {
+    await db.putJobs(jobs)
+    setState(s => ({ ...s, jobs: jobs.reduce(upsert, s.jobs) }))
+  }, [])
+
   const deleteJob = useCallback(async id => {
     await db.removeJob(id)
     setState(s => ({ ...s, jobs: s.jobs.filter(j => j.id !== id) }))
@@ -84,6 +89,7 @@ export function useTrackerData() {
   return {
     ...state,
     saveJob,
+    addJobs,
     patchJob,
     deleteJob,
     saveResume,

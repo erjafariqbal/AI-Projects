@@ -21,6 +21,8 @@ import { prepareGoogle, useGoogle } from './google'
 import { withInterview } from './interviews'
 import { applyStatusChange, buildHistoryEntry, isValidJob, isValidResume, todayStr } from './jobUtils'
 import { useNow, useTrackerData } from './store'
+import { NEEDS_DETAILS } from './telegram'
+import { useTelegram } from './useTelegram'
 import { useCalendarSync } from './useCalendarSync'
 import { ConfirmDialog } from './ui'
 
@@ -29,6 +31,7 @@ export default function App() {
   const now = useNow()
   const google = useGoogle()
   const calendar = useCalendarSync(data)
+  const telegram = useTelegram(data)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('newest')
   const [editing, setEditing] = useState(null) // null = closed, {} = new job, job = edit
@@ -130,6 +133,8 @@ export default function App() {
     let job
     if (existing) {
       job = { ...applyStatusChange(existing, values.status, values.interviewStage), ...fields }
+      // A Telegram card keeps its "Needs details" badge until both fields hold real text.
+      if (existing.needsDetails) job.needsDetails = [job.company, job.role].includes(NEEDS_DETAILS)
     } else {
       // The first history entry uses the date applied, so back-dated jobs report correctly.
       const at = new Date(`${values.dateApplied}T00:00:00`).toISOString()
@@ -324,6 +329,7 @@ export default function App() {
           jobs={data.jobs}
           onRenameResume={(resume, name) => data.saveResume({ ...resume, name })}
           onDeleteResume={confirmDeleteResume}
+          telegram={telegram}
           onClose={() => setGoogleOpen(false)}
         />
       )}
