@@ -101,6 +101,11 @@ export function CardBody({
       </div>
 
       <div className="card-meta">
+        {job.needsDetails && (
+          <span className="needs-badge" title="Added from Telegram. Edit the card to fill in the missing details.">
+            Needs details
+          </span>
+        )}
         {resume &&
           (resume.webViewLink ? (
             <a

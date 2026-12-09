@@ -1,0 +1,266 @@
+/* Login page (§20). Light follows the design's "Login page" artboard; dark follows the app theme. */
+
+.login-page {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 100vh;
+  padding: clamp(24px, 13.4vh, 120px) 16px 40px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 36px 36px 30px;
+  border-radius: 32px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 6px 22px rgba(60, 60, 110, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  backdrop-filter: blur(28px) saturate(170%);
+  color: #1c1c1e;
+}
+
+.login-head {
+  text-align: center;
+}
+
+.login-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 17px;
+  background: linear-gradient(135deg, #7a5cff, #0a84ff);
+  box-shadow: 0 10px 26px rgba(75, 53, 214, 0.4);
+  color: #fff;
+}
+
+.login-head h1 {
+  margin-top: 14px;
+  font-size: 34px;
+  line-height: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.login-head p {
+  margin-top: 4px;
+  font-size: 15px;
+  line-height: 22px;
+  color: #5c5c63;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.login-form label {
+  display: block;
+  margin: 16px 0 6px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: #3a3a3f;
+}
+
+.login-field {
+  position: relative;
+  color: #5c5c63;
+}
+
+.login-field svg {
+  position: absolute;
+  left: 14px;
+  top: 13px;
+  pointer-events: none;
+}
+
+.login-field input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px 0 42px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(60, 60, 100, 0.2);
+  font-size: 15px;
+  color: #1c1c1e;
+}
+
+.login-field input::placeholder {
+  color: #6b6b73;
+}
+
+.login-field input:focus-visible,
+.login-submit:focus-visible,
+.login-google:focus-visible {
+  outline: 3px solid rgba(10, 132, 255, 0.45);
+  outline-offset: 2px;
+}
+
+.login-submit {
+  height: 48px;
+  margin-top: 22px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #7a5cff, #4b35d6);
+  box-shadow: 0 8px 20px rgba(75, 53, 214, 0.35);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.login-submit:hover {
+  filter: brightness(1.06);
+}
+
+.login-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 22px 0 18px;
+  font-size: 13px;
+  color: #5c5c63;
+}
+
+.login-or span {
+  flex: 1;
+  height: 1px;
+  background: rgba(60, 60, 100, 0.16);
+}
+
+.login-google {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 48px;
+  border-radius: 999px;
+  background: #fff;
+  border: 1px solid rgba(60, 60, 100, 0.18);
+  box-shadow: 0 4px 14px rgba(60, 60, 110, 0.12);
+  font-size: 15px;
+  font-weight: 600;
+  color: #1c1c1e;
+  cursor: pointer;
+}
+
+.login-google:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.login-connected {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 20px;
+  background: rgba(48, 209, 88, 0.16);
+  border: 1px solid #30d158;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: #137a35;
+}
+
+.login-connected svg {
+  flex: none;
+}
+
+.login-error {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255, 59, 48, 0.1);
+  border: 1px solid rgba(255, 59, 48, 0.35);
+  font-size: 13px;
+  line-height: 18px;
+  color: #b3261e;
+}
+
+.login-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 22px;
+  font-size: 12px;
+  line-height: 17px;
+  color: #5c5c63;
+}
+
+.login-note svg {
+  flex: none;
+  margin-top: 1px;
+  color: #0a5fcc;
+}
+
+/* Dark: smoky violet-graphite glass, light text (same tokens as the board). */
+[data-theme='dark'] .login-card {
+  background: rgba(30, 28, 44, 0.66);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: #f5f5f7;
+}
+
+[data-theme='dark'] .login-head p,
+[data-theme='dark'] .login-or,
+[data-theme='dark'] .login-note,
+[data-theme='dark'] .login-field {
+  color: #b4b4bc;
+}
+
+[data-theme='dark'] .login-form label {
+  color: #d1d1d6;
+}
+
+[data-theme='dark'] .login-field input {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f5f5f7;
+}
+
+[data-theme='dark'] .login-field input::placeholder {
+  color: #9a9aa3;
+}
+
+[data-theme='dark'] .login-or span {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+[data-theme='dark'] .login-google {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.3);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+
+[data-theme='dark'] .login-connected {
+  color: #7ee69a;
+  background: rgba(48, 209, 88, 0.14);
+}
+
+[data-theme='dark'] .login-error {
+  background: rgba(255, 69, 58, 0.14);
+  border-color: rgba(255, 69, 58, 0.45);
+  color: #ffb4ab;
+}
+
+[data-theme='dark'] .login-note svg {
+  color: #64aaff;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .login-card {
+    background: rgba(255, 255, 255, 0.94);
+  }
+
+  [data-theme='dark'] .login-card {
+    background: rgba(30, 28, 44, 0.96);
+  }
+}

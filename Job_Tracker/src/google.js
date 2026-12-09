@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { googleUsedThisSession, noteGoogle } from './session'
 
 // Google sign-in with Google Identity Services (token client, popup flow).
 // The access token is kept only in this module's memory, never in IndexedDB or localStorage.
@@ -13,7 +14,8 @@ const CALENDAR_DENIED = 'Calendar access not allowed'
 const POPUP_BLOCKED = 'The sign-in pop-up was blocked. Allow pop-ups for this site, then try again.'
 
 let state = {
-  status: 'disconnected', // disconnected | connecting | connected | expired
+  // After a reload the token is gone: "Reconnect" if Google was connected earlier this session.
+  status: googleUsedThisSession() ? 'expired' : 'disconnected', // disconnected | connecting | connected | expired
   loading: false, // Google's sign-in script is loading
   email: '',
   error: '',
@@ -129,6 +131,7 @@ function settleCalendar(error) {
 export function disconnectGoogle() {
   if (accessToken) window.google?.accounts.oauth2.revoke(accessToken, () => {})
   clearToken()
+  noteGoogle(false)
   update({ status: 'disconnected', email: '', error: '', calendar: false })
 }
 
@@ -150,6 +153,7 @@ async function useToken(response) {
   expiresAt = Date.now() + lifetime
   clearTimeout(expiryTimer)
   expiryTimer = setTimeout(expire, lifetime)
+  noteGoogle(true)
   update({ status: 'connected', email, error: '', calendar: granted(response, CALENDAR_SCOPE) })
 }
 

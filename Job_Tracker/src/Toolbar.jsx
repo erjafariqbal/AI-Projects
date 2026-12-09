@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
-import { BarChart3, Cloud, CloudOff, Download, Moon, Plus, Search, Sun, Upload } from 'lucide-react'
+import { BarChart3, Cloud, CloudOff, Download, LogOut, Moon, Plus, Search, Sun, Upload } from 'lucide-react'
 import { useGoogle } from './google'
 import { Segmented, Switch } from './ui'
 
@@ -24,6 +24,7 @@ export default function Toolbar({
   onExport,
   onOpenGoogle,
   onAddJob,
+  onSignOut,
 }) {
   const searchRef = useRef(null)
   const fileRef = useRef(null)
@@ -81,6 +82,9 @@ export default function Toolbar({
       <Link className="glass-btn" to="/report">
         <BarChart3 size={16} aria-hidden="true" /> Report
       </Link>
+      <button type="button" className="glass-btn" onClick={onSignOut}>
+        <LogOut size={16} aria-hidden="true" /> Sign out
+      </button>
       <button type="button" className="primary" onClick={onAddJob}>
         <Plus size={16} aria-hidden="true" /> Add Job
       </button>

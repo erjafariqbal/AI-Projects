@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { Plus } from 'lucide-react'
 import Background from './Background'
@@ -14,13 +14,17 @@ import FollowUpDialog from './FollowUpDialog'
 import GooglePanel from './GooglePanel'
 import InterviewDialog from './InterviewDialog'
 import JobForm from './JobForm'
+import LoginPage from './LoginPage'
 import ReportPage from './ReportPage'
 import SummaryStrip from './SummaryStrip'
 import Toolbar from './Toolbar'
-import { prepareGoogle, useGoogle } from './google'
+import { disconnectGoogle, prepareGoogle, useGoogle } from './google'
 import { withInterview } from './interviews'
 import { applyStatusChange, buildHistoryEntry, isValidJob, isValidResume, todayStr } from './jobUtils'
+import { isLoggedIn, logIn, logOut } from './session'
 import { useNow, useTrackerData } from './store'
+import { NEEDS_DETAILS } from './telegram'
+import { useTelegram } from './useTelegram'
 import { useCalendarSync } from './useCalendarSync'
 import { ConfirmDialog } from './ui'
 
@@ -29,6 +33,7 @@ export default function App() {
   const now = useNow()
   const google = useGoogle()
   const calendar = useCalendarSync(data)
+  const telegram = useTelegram(data)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('newest')
   const [editing, setEditing] = useState(null) // null = closed, {} = new job, job = edit
@@ -36,6 +41,23 @@ export default function App() {
   const [followUpJobId, setFollowUpJobId] = useState(null)
   const [googleOpen, setGoogleOpen] = useState(false)
   const [alert, setAlert] = useState(null)
+  const [loggedIn, setLoggedIn] = useState(isLoggedIn)
+
+  // §20: only the session flag changes. Jobs, resumes and settings are never touched here.
+  const handleLogin = useCallback(withGoogle => {
+    logIn(withGoogle)
+    setLoggedIn(true)
+  }, [])
+
+  function signOut() {
+    logOut()
+    disconnectGoogle() // revokes the in-memory token
+    setEditing(null)
+    setInterviewJobId(null)
+    setFollowUpJobId(null)
+    setGoogleOpen(false)
+    setLoggedIn(false)
+  }
 
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
   const theme = data.settings.theme ?? (prefersDark ? 'dark' : 'light')
@@ -130,6 +152,8 @@ export default function App() {
     let job
     if (existing) {
       job = { ...applyStatusChange(existing, values.status, values.interviewStage), ...fields }
+      // A Telegram card keeps its "Needs details" badge until both fields hold real text.
+      if (existing.needsDetails) job.needsDetails = [job.company, job.role].includes(NEEDS_DETAILS)
     } else {
       // The first history entry uses the date applied, so back-dated jobs report correctly.
       const at = new Date(`${values.dateApplied}T00:00:00`).toISOString()
@@ -252,6 +276,7 @@ export default function App() {
         onExport={exportJson}
         onOpenGoogle={() => setGoogleOpen(true)}
         onAddJob={() => setEditing({})}
+        onSignOut={signOut}
       />
       <SummaryStrip jobs={data.jobs} now={now} />
       <CalendarNotice calendar={calendar} pending={data.settings.pendingEventDeletes} />
@@ -280,8 +305,21 @@ export default function App() {
     <>
       <Background />
       <Routes>
-        <Route path="/" element={board} />
-        <Route path="/report" element={<ReportPage jobs={data.jobs} resumes={data.resumes} now={now} />} />
+        <Route
+          path="/login"
+          element={loggedIn ? <Navigate to="/" replace /> : <LoginPage onLogin={handleLogin} />}
+        />
+        <Route path="/" element={loggedIn ? board : <Navigate to="/login" replace />} />
+        <Route
+          path="/report"
+          element={
+            loggedIn ? (
+              <ReportPage jobs={data.jobs} resumes={data.resumes} now={now} />
+            ) : (
+              <Navigate to="/login" replace />
+            )
+          }
+        />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
 
@@ -324,6 +362,7 @@ export default function App() {
           jobs={data.jobs}
           onRenameResume={(resume, name) => data.saveResume({ ...resume, name })}
           onDeleteResume={confirmDeleteResume}
+          telegram={telegram}
           onClose={() => setGoogleOpen(false)}
         />
       )}
