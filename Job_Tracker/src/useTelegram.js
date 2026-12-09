@@ -18,6 +18,7 @@ const ENV = readConfig({
   VITE_TELEGRAM_CHAT_ID: import.meta.env.VITE_TELEGRAM_CHAT_ID,
   VITE_TELEGRAM_LINK_BASE: import.meta.env.VITE_TELEGRAM_LINK_BASE,
   VITE_TELEGRAM_AUTO_CHECK_MINUTES: import.meta.env.VITE_TELEGRAM_AUTO_CHECK_MINUTES,
+  VITE_TELEGRAM_API: import.meta.env.VITE_TELEGRAM_API,
 })
 
 const TAB_ID = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Math.random())
@@ -40,7 +41,10 @@ const runExclusive = task =>
 export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetting }) {
   const [sessionToken, setSessionToken] = useState('') // pasted token, memory only
   const token = ENV.token || sessionToken
-  const configured = Boolean(token && ENV.chatId)
+  // A token in the page means direct calls (local); otherwise the server function, if set.
+  const proxy = !token && Boolean(ENV.apiUrl)
+  const config = proxy ? ENV : { ...ENV, apiUrl: '' }
+  const configured = Boolean(ENV.chatId && (token || proxy))
   const saved = settings[AUTO_KEY]
   const minutes = AUTO_CHECK_OPTIONS.includes(saved) ? saved : ENV.defaultMinutes
 
@@ -51,10 +55,10 @@ export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetti
   const waitUntil = useRef(0) // 429: no check before this time
   const retryTimer = useRef(null)
   const latest = useRef(null)
-  latest.current = { token, configured, addJobs, updateSetting }
+  latest.current = { token, configured, config, proxy, addJobs, updateSetting }
 
   const check = useCallback(async ({ manual = false } = {}) => {
-    const { token: tk, configured: ready, addJobs: add, updateSetting: update } = latest.current
+    const { token: tk, configured: ready, config, proxy: viaServer, addJobs: add, updateSetting: update } = latest.current
     if (!ready || running.current) return
     if (!manual && (paused.current || Date.now() < waitUntil.current)) return
     running.current = true
@@ -62,7 +66,7 @@ export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetti
     try {
       const result = await runExclusive(() =>
         runCheck({
-          config: ENV,
+          config,
           token: tk,
           fetchImpl: browserFetch,
           readState: () => db.getSetting(STATE_KEY), // fresh, in case another tab checked
@@ -91,7 +95,8 @@ export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetti
     } catch (error) {
       const message = redact(error?.message || 'Telegram check failed.', tk)
       const kind = error?.kind ?? 'api'
-      const stop = kind === 'unauthorized' || kind === 'conflict'
+      // Through the server, a 409 without a webhook only means two readers met; try again later.
+      const stop = kind === 'unauthorized' || (kind === 'conflict' && (error.webhook || !viaServer))
       if (stop) paused.current = true
       if (kind === 'rate-limit') {
         waitUntil.current = Date.now() + error.retryAfter * 1000
@@ -102,7 +107,7 @@ export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetti
         checking: false,
         paused: stop,
         notice: '',
-        error: { kind, message, webhook: Boolean(error?.webhook) },
+        error: { kind, message, webhook: Boolean(error?.webhook) && !viaServer },
       })
     } finally {
       running.current = false
@@ -161,6 +166,7 @@ export function useTelegram({ loaded, settings, addJobs, updateSetting, setSetti
   return {
     configured,
     envToken: Boolean(ENV.token),
+    proxy,
     hasToken: Boolean(token),
     chatId: ENV.chatId,
     minutes,

@@ -99,7 +99,9 @@ export default function TelegramSection({ telegram, jobs }) {
         <div className="ios-row">
           <KeyRound size={16} className="muted" aria-hidden="true" />
           <span className="grow">Bot token</span>
-          {telegram.envToken ? (
+          {telegram.proxy ? (
+            <span className="muted">Kept on the server</span>
+          ) : telegram.envToken ? (
             <span className="muted">Using token from environment</span>
           ) : telegram.hasToken ? (
             <span className="muted">Pasted token · this session only</span>

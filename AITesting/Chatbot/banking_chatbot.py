@@ -1,10 +1,12 @@
 
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
-load_dotenv()
+# Load AITesting/.env by path so it works from any folder and in parallel (-n) workers
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 SYSTEM_CONTEXT ='''
 You are a professional banking customer AI Assistant.

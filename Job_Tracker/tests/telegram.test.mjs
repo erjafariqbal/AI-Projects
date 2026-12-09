@@ -68,7 +68,12 @@ function memoryApp(jobs = [], state = {}) {
     getJobs: async () => app.jobs,
     addJobs: async list => {
       app.events.push('addJobs')
-      app.jobs.push(...list)
+      // Like IndexedDB put: a card with the same id is replaced.
+      for (const job of list) {
+        const i = app.jobs.findIndex(j => j.id === job.id)
+        if (i >= 0) app.jobs[i] = job
+        else app.jobs.push(job)
+      }
     },
     saveState: async change => {
       app.events.push('saveState')
@@ -123,7 +128,7 @@ test('429 carries retry_after', async () => {
 
 test('empty result adds nothing, keeps the offset and records the check time', async () => {
   const { fetchImpl, calls } = mockFetch(() => ({ body: { ok: true, result: [] } }))
-  const app = memoryApp([], { offset: 50, added: 3 })
+  const app = memoryApp([], { chatId: CHAT, offset: 50, added: 3 })
   const result = await runCheck({ ...app.deps, fetchImpl })
   assert.equal(result.added, 0)
   assert.equal(app.state.offset, 50)
@@ -203,7 +208,7 @@ test('a backlog of more than 100 updates is read in full', async () => {
 test('the offset is saved only after the cards are written', async () => {
   const all = [channelUpdate(5, post(1, { text: SAMPLE })), channelUpdate(6, post(2, { text: 'Company: Initech\nRole: SDET' }))]
   const { fetchImpl } = mockFetch(serveUpdates(all))
-  const app = memoryApp([], { offset: 5 })
+  const app = memoryApp([], { chatId: CHAT, offset: 5 })
   app.deps.addJobs = async () => {
     app.events.push('addJobs')
     throw new Error('IndexedDB write failed')
@@ -213,7 +218,7 @@ test('the offset is saved only after the cards are written', async () => {
   assert.deepEqual(app.events, ['addJobs'])
 
   // Next check: the same updates come back and are added once.
-  const ok = memoryApp([], { offset: 5 })
+  const ok = memoryApp([], { chatId: CHAT, offset: 5 })
   await runCheck({ ...ok.deps, fetchImpl })
   assert.deepEqual(ok.events.slice(0, 2), ['addJobs', 'saveState'])
   assert.equal(ok.jobs.length, 2)
@@ -421,4 +426,300 @@ test('old jobs and Telegram jobs both pass the import check', () => {
   const old = { id: 'a', company: 'Acme', role: 'QA', dateApplied: TODAY, status: 'applied', history: [] }
   assert.ok(isValidJob(old))
   assert.ok(isValidJob(jobFromPost(post(1, { photo: [{}] }), config, TODAY)))
+})
+
+// ---------- Production: the server function (api/telegram.js) ----------
+
+const { default: telegramFunction, filterUpdates } = await import('../api/telegram.js')
+
+function fakeRes() {
+  const res = { statusCode: 0, headers: {}, body: null }
+  res.setHeader = (k, v) => (res.headers[k] = v)
+  res.status = code => ((res.statusCode = code), res)
+  res.json = body => ((res.body = body), res)
+  return res
+}
+
+const noPages = async () => {
+  throw new Error('no page reads in this test')
+}
+
+async function callFunction({ query = { method: 'getUpdates' }, method = 'GET', env = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT }, fetchImpl, pageFetch = noPages }) {
+  const saved = { ...process.env }
+  Object.assign(process.env, env)
+  for (const key of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID']) if (!(key in env)) delete process.env[key]
+  try {
+    const res = fakeRes()
+    await telegramFunction({ method, query }, res, { fetchImpl, pageFetch, retryDelay: 1 })
+    return res
+  } finally {
+    process.env = saved
+  }
+}
+
+test('server function: reads without an offset, returns only this chat, trimmed', async () => {
+  const all = [
+    channelUpdate(5, post(1, { caption: SAMPLE, photo: [{ file_id: 'secret-file-id', file_size: 9 }], author_signature: 'X' })),
+    channelUpdate(6, { message_id: 2, chat: { id: -100999, type: 'channel', title: 'Other' }, text: 'https://jobs.lever.co/other/1' }),
+    { update_id: 7, edited_channel_post: post(1, { text: 'edited' }) },
+  ]
+  const { fetchImpl, calls } = mockFetch(serveUpdates(all))
+  const res = await callFunction({ fetchImpl })
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.headers['Cache-Control'], 'no-store')
+  assert.equal(calls.filter(c => c.method === 'getUpdates').length, 1)
+  assert.equal(calls[0].params.offset, undefined, 'never confirms posts')
+  assert.deepEqual(res.body.result.map(u => u.update_id), [5, 6, 7])
+  assert.equal(res.body.result[0].channel_post.caption, SAMPLE)
+  assert.deepEqual(res.body.result[0].channel_post.photo, [{}])
+  assert.ok(!JSON.stringify(res.body).includes('secret-file-id'))
+  assert.ok(!JSON.stringify(res.body).includes('author_signature'))
+  assert.deepEqual(res.body.result[1], { update_id: 6 }, 'other chat: id only')
+  assert.deepEqual(res.body.result[2], { update_id: 7 }, 'edited post: id only')
+})
+
+test('server function: only GET getUpdates; not set up → 503; errors carry no token', async () => {
+  const { fetchImpl, calls } = mockFetch(serveUpdates([]))
+  assert.equal((await callFunction({ fetchImpl, method: 'POST' })).statusCode, 405)
+  assert.equal((await callFunction({ fetchImpl, query: { method: 'deleteWebhook' } })).statusCode, 400)
+  assert.equal((await callFunction({ fetchImpl, query: { method: 'sendMessage' } })).statusCode, 400)
+  assert.equal((await callFunction({ fetchImpl, env: {} })).statusCode, 503)
+  assert.equal(calls.length, 0)
+
+  const bad = mockFetch(() => ({ status: 400, body: { ok: false, error_code: 400, description: `oops /bot${TOKEN}/getUpdates` } }))
+  const res = await callFunction({ fetchImpl: bad.fetchImpl })
+  assert.equal(res.statusCode, 400)
+  assertNoToken(JSON.stringify(res.body))
+
+  const down = await callFunction({ fetchImpl: async url => { throw new Error(`failed ${url}`) } })
+  assert.equal(down.statusCode, 502)
+  assertNoToken(JSON.stringify(down.body))
+})
+
+test('server function: 409 from two readers is retried; 429 passes retry_after', async () => {
+  const flaky = mockFetch((m, p, n) => (m === 'getWebhookInfo' ? { body: { ok: true, result: { pending_update_count: 0 } } } : n === 1 ? { status: 409, body: { ok: false, error_code: 409, description: 'Conflict: terminated by other getUpdates request' } } : { body: { ok: true, result: [] } }))
+  const res = await callFunction({ fetchImpl: flaky.fetchImpl })
+  assert.equal(res.statusCode, 200)
+  assert.equal(flaky.calls.filter(c => c.method === 'getUpdates').length, 2)
+
+  const limited = mockFetch(() => ({ status: 429, body: { ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 9 } } }))
+  const r429 = await callFunction({ fetchImpl: limited.fetchImpl })
+  assert.equal(r429.statusCode, 429)
+  assert.equal(r429.body.parameters.retry_after, 9)
+})
+
+test('app through the server function: same cards, no token, seen posts skipped, one request', async () => {
+  const all = [
+    channelUpdate(5, post(1, { caption: SAMPLE, photo: [{ file_id: 'x' }] })),
+    channelUpdate(6, post(2, { photo: [{}] })),
+  ]
+  // The browser calls /api/telegram; that calls the fake Telegram.
+  const telegram = mockFetch(serveUpdates(all))
+  const browserCalls = []
+  const viaServer = async url => {
+    browserCalls.push(url)
+    const u = new URL(url, 'https://app.example')
+    const res = fakeRes()
+    const saved = { ...process.env }
+    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT })
+    try {
+      await telegramFunction({ method: 'GET', query: Object.fromEntries(u.searchParams) }, res, { fetchImpl: telegram.fetchImpl, pageFetch: noPages, retryDelay: 1 })
+    } finally {
+      process.env = saved
+    }
+    return { ok: res.statusCode === 200, status: res.statusCode, json: async () => res.body }
+  }
+  const proxyConfig = { ...config, apiUrl: '/api/telegram' }
+  const app = memoryApp()
+  app.deps.config = proxyConfig
+  const result = await runCheck({ ...app.deps, token: '', fetchImpl: viaServer })
+  assert.equal(result.added, 2)
+  assert.equal(browserCalls.length, 1)
+  assert.equal(browserCalls[0], '/api/telegram?method=getUpdates')
+  assert.equal(app.jobs[0].company, 'Accurant International')
+  assert.equal(app.jobs[1].company, 'Needs details')
+  assert.equal(app.state.offset, 7)
+
+  // Next check: Telegram still holds the same posts (nothing was confirmed); none are added again.
+  const again = await runCheck({ ...app.deps, token: '', fetchImpl: viaServer })
+  assert.equal(again.added, 0)
+  assert.equal(app.jobs.length, 2)
+  assert.ok(telegram.calls.every(c => c.params.offset === undefined))
+
+  // A full page through the server is read once, not looped.
+  const full = Array.from({ length: 100 }, (_, i) => channelUpdate(100 + i, post(i + 10, { text: `Company: C${i}\nRole: R` })))
+  const fullTelegram = mockFetch(serveUpdates(full))
+  let hits = 0
+  const fullServer = async url => {
+    hits += 1
+    const u = new URL(url, 'https://app.example')
+    const res = fakeRes()
+    const saved = { ...process.env }
+    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT })
+    try {
+      await telegramFunction({ method: 'GET', query: Object.fromEntries(u.searchParams) }, res, { fetchImpl: fullTelegram.fetchImpl, pageFetch: noPages })
+    } finally {
+      process.env = saved
+    }
+    return { ok: true, status: 200, json: async () => res.body }
+  }
+  const fresh = memoryApp()
+  fresh.deps.config = proxyConfig
+  await runCheck({ ...fresh.deps, token: '', fetchImpl: fullServer })
+  assert.equal(hits, 1)
+  assert.equal(fresh.jobs.length, 100)
+})
+
+test('filterUpdates keeps migration notices for the configured chat', () => {
+  const out = filterUpdates([{ update_id: 1, message: { message_id: 1, chat: { id: -100777 }, migrate_from_chat_id: Number(CHAT) } }], CHAT)
+  assert.equal(out[0].message.migrate_from_chat_id, Number(CHAT))
+})
+
+test('config: VITE_TELEGRAM_API is read', () => {
+  assert.equal(readConfig({ VITE_TELEGRAM_API: '/api/telegram' }).apiUrl, '/api/telegram')
+})
+
+
+// ---------- Role and company from job page titles ----------
+
+const { fromPageTitle, fromSlug } = await import('../src/telegram.js')
+const { parseHead, readJobPage, isPrivateHost } = await import('../api/telegram.js')
+
+test('page titles: common job-board formats give role and company', () => {
+  const cases = [
+    [{ title: 'Job Application for Senior Test Engineer - Payments at Northwind Systems, Inc.', ogTitle: 'Senior Test Engineer - Payments' }, 'Senior Test Engineer - Payments', 'Northwind Systems, Inc.'],
+    [{ title: 'QA Analyst (Contract) @ Contoso', ogTitle: 'QA Analyst (Contract)' }, 'QA Analyst (Contract)', 'Contoso'],
+    [{ title: 'Automation QA  @ Fabrikam Media' }, 'Automation QA', 'Fabrikam Media'],
+    [{ title: 'Agentic QA Lead - Tailspin AI', ogTitle: 'Agentic QA Lead - Tailspin AI' }, 'Agentic QA Lead', 'Tailspin AI'],
+    [{ title: 'Litware [ISO] Senior Test Engineer (AI skilled) | SmartRecruiters', ogTitle: '[ISO] Senior Test Engineer (AI skilled)', siteName: 'Litware' }, '[ISO] Senior Test Engineer (AI skilled)', 'Litware'],
+    [{ title: 'Junior QA Engineer / Software Tester | Pune / Remote | Proseware Careers', ogTitle: 'Junior QA Engineer / Software Tester | Pune / Remote | Proseware Careers', siteName: 'Proseware Infotech' }, 'Junior QA Engineer / Software Tester', 'Proseware Infotech'],
+    [{ title: 'Adatum hiring Senior SDET in Bengaluru, Karnataka, India | LinkedIn' }, 'Senior SDET', 'Adatum'],
+  ]
+  for (const [page, role, company] of cases) assert.deepEqual(fromPageTitle(page), { role, company }, page.title)
+})
+
+test('page titles: careers home pages give the company only; blocked pages give nothing', () => {
+  assert.deepEqual(fromPageTitle({ title: 'Careers at Wingtip: AI, Design and Marketing Jobs', ogTitle: 'Careers at Wingtip', siteName: 'Wingtip' }), { role: undefined, company: 'Wingtip' })
+  assert.deepEqual(fromPageTitle({ title: 'Careers In | Woodgrove Academy', ogTitle: 'Careers In | Woodgrove Academy', siteName: 'Woodgrove Academy' }), { role: undefined, company: 'Woodgrove Academy' })
+  assert.deepEqual(fromPageTitle({ title: 'Just a moment...' }), { role: undefined, company: undefined })
+  assert.deepEqual(fromPageTitle(undefined), {})
+})
+
+test('links: the company segment is not used as the role; ids before a slug are dropped', () => {
+  assert.equal(fromSlug('https://jobs.ashbyhq.com/jump-app/86b3df3f-0658-4949-914d-b701e18e128f').role, undefined)
+  assert.equal(fromSlug('https://jobs.deel.com/halo-media/job-details/4a223c8b-4849-4501-acfc-255cebc89fca/overview').role, undefined)
+  assert.equal(fromSlug('https://jobs.smartrecruiters.com/Litware/744000165273059--iso-senior-test-engineer-ai-skilled-').role, 'Iso Senior Test Engineer AI Skilled')
+  assert.equal(fromSlug(SAMPLE.split(' ').pop()).role, 'Remote QA Engineer In India')
+})
+
+test('server reads only the page head, from public http(s) pages', async () => {
+  const html = `<html><head><title>Job Application for QA Lead at Contoso &amp; Co</title>
+    <meta content="QA Lead" property="og:title"><meta property='og:site_name' content='Contoso'></head><body>${'x'.repeat(10)}</body></html>`
+  assert.deepEqual(parseHead(html), { title: 'Job Application for QA Lead at Contoso & Co', ogTitle: 'QA Lead', siteName: 'Contoso' })
+  const seen = []
+  const pageFetch = async url => {
+    seen.push(url)
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
+  }
+  assert.equal((await readJobPage('https://boards.example.com/jobs/1', pageFetch)).ogTitle, 'QA Lead')
+  for (const bad of ['http://localhost:3000/x', 'http://127.0.0.1/x', 'http://10.1.2.3/x', 'http://192.168.0.5/x', 'http://[::1]/x', 'file:///etc/hosts']) {
+    assert.equal(await readJobPage(bad, pageFetch), undefined, bad)
+  }
+  assert.equal(seen.length, 1, 'private and non-http links are never fetched')
+  const pdf = async () => new Response('%PDF', { headers: { 'content-type': 'application/pdf' } })
+  assert.equal(await readJobPage('https://example.com/job.pdf', pdf), undefined)
+  assert.ok(isPrivateHost('printer.local') && !isPrivateHost('jobs.lever.co'))
+})
+
+test('through the server, cards get role and company from the job page', async () => {
+  const pages = {
+    'https://boards.example.com/contoso/jobs/1': '<title>Job Application for Senior SDET at Contoso</title>',
+    'https://jobs.ashbyhq.com/jump-app/86b3df3f-0658-4949-914d-b701e18e128f': '<title>QA Analyst (Global Contract) @ Jump</title>',
+  }
+  const pageFetch = async url => new Response(pages[url] ?? '<title>Not found</title>', { status: pages[url] ? 200 : 404, headers: { 'content-type': 'text/html' } })
+  const telegram = mockFetch(serveUpdates([
+    channelUpdate(1, post(1, { caption: 'Photo from chirag https://boards.example.com/contoso/jobs/1', photo: [{}] })),
+    channelUpdate(2, post(2, { text: 'https://jobs.ashbyhq.com/jump-app/86b3df3f-0658-4949-914d-b701e18e128f?utm_source=x' })),
+    channelUpdate(3, post(3, { text: 'https://gone.example.com/job/9' })),
+  ]))
+  const viaServer = async url => {
+    const u = new URL(url, 'https://app.example')
+    const res = fakeRes()
+    const saved = { ...process.env }
+    Object.assign(process.env, { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: CHAT })
+    try {
+      await telegramFunction({ method: 'GET', query: Object.fromEntries(u.searchParams) }, res, { fetchImpl: telegram.fetchImpl, pageFetch, retryDelay: 1 })
+    } finally {
+      process.env = saved
+    }
+    return { ok: res.statusCode === 200, status: res.statusCode, json: async () => res.body }
+  }
+  const app = memoryApp()
+  app.deps.config = { ...config, apiUrl: '/api/telegram' }
+  await runCheck({ ...app.deps, token: '', fetchImpl: viaServer })
+  const byId = Object.fromEntries(app.jobs.map(j => [j.telegramMessageId, j]))
+  assert.deepEqual([byId[1].role, byId[1].company, byId[1].needsDetails], ['Senior SDET', 'Contoso', false])
+  assert.deepEqual([byId[2].role, byId[2].company, byId[2].needsDetails], ['QA Analyst (Global Contract)', 'Jump', false])
+  assert.equal(byId[3].needsDetails, true, 'page could not be read: still Needs details')
+})
+
+test('existing "Needs details" cards are filled in later; typed text is kept', async () => {
+  const msgA = post(21, { text: 'https://boards.example.com/a', jobPage: { title: 'Job Application for QA Engineer at Alpha' } })
+  const msgB = post(22, { text: 'https://boards.example.com/b', jobPage: { title: 'Job Application for SDET at Beta' } })
+  const cardA = { ...jobFromPost(post(21, { text: 'https://boards.example.com/a' }), config, TODAY), id: 'A' }
+  const cardB = { ...jobFromPost(post(22, { text: 'https://boards.example.com/b' }), config, TODAY), id: 'B', company: 'Beta (typed by me)' }
+  assert.equal(cardA.needsDetails, true)
+  const { fetchImpl } = mockFetch(() => ({ body: { ok: true, result: [channelUpdate(30, msgA), channelUpdate(31, msgB)] } }))
+  const app = memoryApp([cardA, cardB], { chatId: CHAT, offset: 32 }) // both posts already seen
+  app.deps.config = { ...config, apiUrl: 'https://app.example/api/telegram' }
+  const result = await runCheck({ ...app.deps, token: '', fetchImpl })
+  assert.equal(result.updated, 2)
+  assert.equal(result.added, 0)
+  const a = app.jobs.find(j => j.id === 'A')
+  const b = app.jobs.find(j => j.id === 'B')
+  assert.deepEqual([a.company, a.role, a.needsDetails], ['Alpha', 'QA Engineer', false])
+  assert.deepEqual([b.company, b.role, b.needsDetails], ['Beta (typed by me)', 'SDET', false])
+  assert.equal(app.jobs.length, 2)
+})
+
+
+test('a saved offset from another chat (or with no chat) is not used: earlier skipped posts are added', async () => {
+  const all = [channelUpdate(100, post(1, { text: 'https://jobs.lever.co/acme/1' })), channelUpdate(101, post(2, { text: 'https://jobs.lever.co/globex/2' }))]
+  // Server mode: the server always returns every waiting post.
+  const { fetchImpl } = mockFetch(() => ({ body: { ok: true, result: all } }))
+  for (const state of [{ chatId: '-100111', offset: 102 }, { offset: 102 }]) {
+    const app = memoryApp([], state)
+    app.deps.config = { ...config, apiUrl: 'https://app.example/api/telegram' }
+    const result = await runCheck({ ...app.deps, token: '', fetchImpl })
+    assert.equal(result.added, 2, JSON.stringify(state))
+    assert.equal(app.state.chatId, CHAT)
+    assert.equal(app.state.offset, 102)
+    // Next check: same chat now, nothing added twice.
+    assert.equal((await runCheck({ ...app.deps, token: '', fetchImpl })).added, 0)
+  }
+})
+
+
+test('server function: a cut-short read (two callers at once) is read again', async () => {
+  const all = Array.from({ length: 13 }, (_, i) => channelUpdate(500 + i, post(i + 1, { text: `Company: C${i}\nRole: R${i}` })))
+  let reads = 0
+  const { fetchImpl, calls } = mockFetch(method => {
+    if (method === 'getWebhookInfo') return { body: { ok: true, result: { url: '', pending_update_count: 13 } } }
+    reads += 1
+    return { body: { ok: true, result: reads === 1 ? all.slice(0, 1) : all } }
+  })
+  const res = await callFunction({ fetchImpl })
+  assert.equal(res.body.result.length, 13)
+  assert.deepEqual(calls.map(c => c.method), ['getUpdates', 'getWebhookInfo', 'getUpdates', 'getWebhookInfo'].slice(0, calls.length))
+  assert.equal(reads, 2)
+
+  // Everything came back: no second read.
+  const full = mockFetch(method => (method === 'getWebhookInfo' ? { body: { ok: true, result: { pending_update_count: 13 } } } : { body: { ok: true, result: all } }))
+  assert.equal((await callFunction({ fetchImpl: full.fetchImpl })).body.result.length, 13)
+  assert.equal(full.calls.filter(c => c.method === 'getUpdates').length, 1)
+
+  // Still short after 3 reads: return what there is.
+  const stuck = mockFetch(method => (method === 'getWebhookInfo' ? { body: { ok: true, result: { pending_update_count: 13 } } } : { body: { ok: true, result: all.slice(0, 1) } }))
+  assert.equal((await callFunction({ fetchImpl: stuck.fetchImpl })).body.result.length, 1)
+  assert.equal(stuck.calls.filter(c => c.method === 'getUpdates').length, 3)
 })

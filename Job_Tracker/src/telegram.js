@@ -18,6 +18,8 @@ export function readConfig(env = {}) {
     token: String(env.VITE_TELEGRAM_BOT_TOKEN ?? '').trim(),
     chatId: String(env.VITE_TELEGRAM_CHAT_ID ?? '').trim(),
     linkBase: String(env.VITE_TELEGRAM_LINK_BASE ?? '').trim().replace(/\/+$/, ''),
+    // Production: the app's own server function, which keeps the token (api/telegram.js).
+    apiUrl: String(env.VITE_TELEGRAM_API ?? '').trim(),
     defaultMinutes: raw && AUTO_CHECK_OPTIONS.includes(minutes) ? minutes : 15,
   }
 }
@@ -41,8 +43,9 @@ export class TelegramError extends Error {
 
 // One Bot API call. A plain GET with no extra headers, so the browser sends no CORS
 // preflight (Telegram answers preflight requests with 501).
-export async function callApi({ token, method, params = {}, fetchImpl }) {
-  const query = new URLSearchParams()
+// With apiUrl, the call goes to the app's server function instead and needs no token.
+export async function callApi({ token, method, params = {}, fetchImpl, apiUrl = '' }) {
+  const query = new URLSearchParams(apiUrl ? { method } : {})
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null) {
       query.set(key, typeof value === 'string' ? value : JSON.stringify(value))
@@ -51,7 +54,8 @@ export async function callApi({ token, method, params = {}, fetchImpl }) {
   const qs = query.toString()
   let response
   try {
-    response = await fetchImpl(`${API_BASE}/bot${token}/${method}${qs ? `?${qs}` : ''}`, { cache: 'no-store' })
+    const url = apiUrl ? `${apiUrl}?${qs}` : `${API_BASE}/bot${token}/${method}${qs ? `?${qs}` : ''}`
+    response = await fetchImpl(url, { cache: 'no-store' })
   } catch (error) {
     throw new TelegramError(
       'network',
@@ -193,6 +197,8 @@ const words = part =>
     .filter(w => w && !isIdLike(w))
     .map(titleWord)
 
+const isUuid = s => /^[0-9a-f]{8}(-?[0-9a-f]{4}){3}-?[0-9a-f]{12}$/i.test(s)
+
 const GENERIC_SEGMENTS = new Set([
   'job', 'jobs', 'career', 'careers', 'view', 'apply', 'en', 'en-us', 'en-gb', 'details', 'opening',
   'openings', 'position', 'positions', 'posting', 'postings', 'p', 'o', 'j', 'careers-home', 'job-details',
@@ -202,8 +208,11 @@ const GENERIC_SEGMENTS = new Set([
 export function fromSlug(link) {
   const url = toUrl(link)
   if (!url) return {}
-  const segments = url.pathname
-    .split('/')
+  const host = url.hostname.toLowerCase()
+  const parts = url.pathname.split('/').filter(Boolean)
+  // On boards like jobs.ashbyhq.com/<company>/… the first segment is the company, not the role.
+  if (PATH_HOSTS.includes(host)) parts.shift()
+  const segments = parts
     .map(s => {
       try {
         return decodeURIComponent(s)
@@ -211,7 +220,8 @@ export function fromSlug(link) {
         return s
       }
     })
-    .filter(s => s && !GENERIC_SEGMENTS.has(s.toLowerCase()) && !isIdLike(s))
+    // A hyphenated slug may start with an id ("744000165273059--senior-test-engineer"); keep it.
+    .filter(s => s && !GENERIC_SEGMENTS.has(s.toLowerCase()) && !isUuid(s) && (/[-_]/.test(s) || !isIdLike(s)))
   const withAt = [...segments].reverse().find(s => /.-at-./i.test(s))
   if (withAt) {
     const i = withAt.toLowerCase().lastIndexOf('-at-')
@@ -231,7 +241,7 @@ const SUBDOMAIN_HOSTS = [
 ]
 const PATH_HOSTS = [
   'jobs.lever.co', 'boards.greenhouse.io', 'job-boards.greenhouse.io', 'jobs.ashbyhq.com',
-  'apply.workable.com', 'jobs.smartrecruiters.com',
+  'apply.workable.com', 'jobs.smartrecruiters.com', 'jobs.deel.com',
 ]
 const GENERIC_SUBDOMAINS = new Set(['www', 'jobs', 'careers', 'apply', 'boards', 'job-boards', 'app', 'hire'])
 
@@ -250,6 +260,57 @@ export function companyFromHost(link) {
   if (!base) return undefined
   const sub = host.slice(0, -(base.length + 1)).split('.')[0]
   return GENERIC_SUBDOMAINS.has(sub) ? undefined : humanize(sub)
+}
+
+// ---------- Job page titles (production: read by the server function) ----------
+
+const PLATFORM_NAMES = /^(smartrecruiters|workable|lever|greenhouse|ashby|linkedin|indeed|naukri|wellfound|deel|glassdoor)$/i
+const CAREERS_TEXT = /\b(careers?|jobs|join (us|our team)|work with us|open (roles|positions))\b/i
+const UNUSABLE_TITLE = /^(just a moment|access denied|attention required|sign ?in|log ?in|page not found|not found|404|error|home|loading)/i
+
+const tidy = value => {
+  const v = String(value ?? '').replace(/\s+/g, ' ').replace(/[\s,;:|·-]+$/, '').trim().slice(0, 120)
+  return v || undefined
+}
+
+// Role and company from a job page's <title>, og:title and og:site_name, e.g.
+// "Job Application for QA Engineer at Acme", "QA Engineer @ Acme", "QA Engineer - Acme",
+// "Acme hiring QA Engineer in Pune | LinkedIn". A careers home page gives the company only.
+export function fromPageTitle(page) {
+  if (!page) return {}
+  const clean = v => String(v ?? '').replace(/\s+/g, ' ').trim()
+  const title = clean(page.title)
+  const og = clean(page.ogTitle)
+  const site = clean(page.siteName)
+  const siteCompany = site && !PLATFORM_NAMES.test(site) && !CAREERS_TEXT.test(site) ? site : undefined
+  const result = (role, company) => {
+    const r = tidy(role)
+    const c = tidy(company) ?? tidy(siteCompany)
+    return { role: r && r !== c && !UNUSABLE_TITLE.test(r) ? r : undefined, company: c }
+  }
+  const candidates = [og, title].filter(t => t && !UNUSABLE_TITLE.test(t))
+
+  const greenhouse = title.match(/^Job Application for (.+) at (.+)$/i)
+  if (greenhouse) return result(greenhouse[1], greenhouse[2])
+  for (const text of candidates) {
+    const i = text.lastIndexOf(' @ ')
+    if (i > 0) return result(text.slice(0, i), text.slice(i + 3))
+  }
+  for (const text of candidates) {
+    const parts = text.split(/\s+\|\s+/).filter(p => !PLATFORM_NAMES.test(p) && p !== site)
+    if (!parts.length) continue
+    let role = parts[0]
+    const hiring = role.match(/^(.+?) hiring (.+?)(?: in .+)?$/i)
+    if (hiring) return result(hiring[2], hiring[1])
+    if (siteCompany && role.startsWith(`${siteCompany} `)) role = role.slice(siteCompany.length + 1)
+    if (CAREERS_TEXT.test(role)) continue
+    const dash = role.lastIndexOf(' - ')
+    if (dash > 0 && !siteCompany && parts.length === 1 && role.slice(dash + 3).split(' ').length <= 4) {
+      return result(role.slice(0, dash), role.slice(dash + 3))
+    }
+    return result(role, siteCompany)
+  }
+  return result(undefined, siteCompany)
 }
 
 // "Company: Acme" style lines. A leading emoji or bullet is allowed.
@@ -305,8 +366,10 @@ export function jobFromPost(msg, { linkBase = '' } = {}, today, createId = () =>
   const text = stripFiller(textOf(msg))
   const jobLink = pickJobUrl(extractUrls(msg))
   const slug = jobLink ? fromSlug(jobLink) : {}
-  const company = lineValue(COMPANY_LINE, text) ?? slug.company ?? (jobLink && companyFromHost(jobLink))
-  const role = lineValue(ROLE_LINE, text) ?? slug.role
+  const page = fromPageTitle(msg.jobPage) // only through the server function
+  const company =
+    lineValue(COMPANY_LINE, text) ?? page.company ?? slug.company ?? (jobLink && companyFromHost(jobLink))
+  const role = lineValue(ROLE_LINE, text) ?? page.role ?? slug.role
   const messageLink = linkBase ? `${linkBase}/${msg.message_id}` : ''
   const source = forwardName(msg)
   const excerpt = text.slice(0, 200).trim()
@@ -337,6 +400,28 @@ export function jobFromPost(msg, { linkBase = '' } = {}, today, createId = () =>
 
 // ---------- Checking ----------
 
+// Telegram cards that still say "Needs details" get the missing field(s) filled when the post
+// now gives them (e.g. from the job page title). Text the user has typed is never replaced.
+function fillMissingDetails(updates, byMessage, accepted, config, today) {
+  const fixes = []
+  for (const update of updates) {
+    const msg = update.message ?? update.channel_post
+    if (!msg || !accepted.has(String(msg.chat?.id))) continue
+    const job = byMessage.get(String(msg.message_id))
+    if (!job?.needsDetails) continue
+    const fresh = jobFromPost(msg, config, today, () => job.id)
+    if (!fresh) continue
+    const pick = key => (job[key] === NEEDS_DETAILS && fresh[key] !== NEEDS_DETAILS ? fresh[key] : job[key])
+    const company = pick('company')
+    const role = pick('role')
+    if (company === job.company && role === job.role) continue
+    const next = { ...job, company, role, needsDetails: [company, role].includes(NEEDS_DETAILS) }
+    byMessage.set(String(msg.message_id), next)
+    fixes.push(next)
+  }
+  return fixes
+}
+
 const acceptedChats = (chatId, state) => {
   const ids = new Set([String(chatId)])
   if (state?.migratedChatId && String(state.migratedFrom) === String(chatId)) ids.add(String(state.migratedChatId))
@@ -347,6 +432,8 @@ const acceptedChats = (chatId, state) => {
  * Reads new posts and adds a card for each new job lead.
  * For every page of updates: write the cards first, and only then save the new offset,
  * so a failure in between repeats the page (duplicates are skipped) instead of losing it.
+ * Through the server function (config.apiUrl) nothing is confirmed on Telegram: the server
+ * returns the waiting posts, and the saved offset only marks which ones this browser has seen.
  */
 export async function runCheck({ config, token, fetchImpl, readState, getJobs, addJobs, saveState, today, now }) {
   const state = (await readState()) ?? {}
@@ -356,8 +443,13 @@ export async function runCheck({ config, token, fetchImpl, readState, getJobs, a
   const seenMessages = new Set(
     jobs.filter(j => j.telegramMessageId != null).map(j => String(j.telegramMessageId)),
   )
-  let offset = state.offset
+  const byMessage = new Map(jobs.filter(j => j.needsDetails && j.telegramMessageId != null).map(j => [String(j.telegramMessageId), j]))
+  // The saved offset belongs to one chat. After a change of chat (or from before the chat was
+  // saved with it), start again: duplicates are skipped by link and message id anyway.
+  const sameChat = state.chatId != null && String(state.chatId) === String(config.chatId)
+  let offset = sameChat ? state.offset : undefined
   let added = 0
+  let updated = 0
   let migratedTo = null
   for (;;) {
     let updates
@@ -365,8 +457,11 @@ export async function runCheck({ config, token, fetchImpl, readState, getJobs, a
       updates = await callApi({
         token,
         method: 'getUpdates',
-        params: { offset, limit: PAGE_SIZE, timeout: 0, allowed_updates: ALLOWED_UPDATES },
+        params: config.apiUrl
+          ? {}
+          : { offset, limit: PAGE_SIZE, timeout: 0, allowed_updates: ALLOWED_UPDATES },
         fetchImpl,
+        apiUrl: config.apiUrl,
       })
     } catch (error) {
       if (error.migrateTo) {
@@ -376,6 +471,14 @@ export async function runCheck({ config, token, fetchImpl, readState, getJobs, a
       throw error
     }
     if (!Array.isArray(updates) || updates.length === 0) break
+    const pageSize = updates.length
+    const fixes = fillMissingDetails(updates, byMessage, accepted, config, today)
+    updated += fixes.length
+    if (offset != null) updates = updates.filter(u => u.update_id >= offset) // already seen
+    if (updates.length === 0) {
+      if (fixes.length) await addJobs(fixes)
+      break
+    }
 
     const newJobs = []
     let pageMigration = null
@@ -404,9 +507,10 @@ export async function runCheck({ config, token, fetchImpl, readState, getJobs, a
     }
 
     const nextOffset = Math.max(...updates.map(u => u.update_id)) + 1
-    if (newJobs.length) await addJobs(newJobs)
+    if (newJobs.length || fixes.length) await addJobs([...fixes, ...newJobs])
     await saveState(s => ({
       ...s,
+      chatId: String(config.chatId),
       offset: nextOffset,
       added: (s?.added ?? 0) + newJobs.length,
       ...(pageMigration && { migratedFrom: config.chatId, migratedChatId: pageMigration }),
@@ -414,10 +518,11 @@ export async function runCheck({ config, token, fetchImpl, readState, getJobs, a
     offset = nextOffset
     added += newJobs.length
     if (pageMigration) migratedTo = pageMigration
-    if (updates.length < PAGE_SIZE) break
+    // The server function can't page without confirming posts, so it is read once.
+    if (pageSize < PAGE_SIZE || config.apiUrl) break
   }
   await saveState(s => ({ ...s, lastChecked: now() }))
-  return { added, migratedTo }
+  return { added, updated, migratedTo }
 }
 
 // Chats the bot has seen recently, for "Detect chat". Sends no offset, so nothing is

@@ -41,7 +41,7 @@ The single reference for building, changing and deploying the Job Tracker. It co
 
 ## 2. Overview
 
-A **local-first Job Tracker**: a single-page **React** app built with **Vite**. All job data persists in the browser in **IndexedDB** (via the `idb` library). There is no backend server.
+A **local-first Job Tracker**: a single-page **React** app built with **Vite**. All job data persists in the browser in **IndexedDB** (via the `idb` library). There is no backend server, except one small Vercel server function for Telegram (`api/telegram.js`, §19), added 5 Dec 2026 with the user's approval.
 
 External services:
 - **Google**, signed in with the user's own account:
@@ -49,7 +49,7 @@ External services:
   - **Google Calendar** (optional) holds interview events with email reminders.
 - **Telegram Bot API** (optional, added 5 Dec 2026): reads job posts from the user's private Telegram channel and adds them to Wishlist (§19). Off unless configured.
 
-Two views, using `react-router-dom`: **Board** (`/`) and **Report** (`/report`).
+Two views, using `react-router-dom`: **Board** (`/`) and **Report** (`/report`), behind a **Login** page (`/login`, §20, added 6 Dec 2026).
 
 ---
 
@@ -278,9 +278,10 @@ Everything in this section is **optional**. A job can sit in any Interview sub-s
 - Sign-in or Drive errors (popup blocked, access denied, `origin_mismatch`, network) show a clear, plain-language message instead of failing silently.
 - The Client ID comes from `import.meta.env.VITE_GOOGLE_CLIENT_ID`. **Never use the Client Secret.**
 - Keep the access token **in memory only** (not in IndexedDB or localStorage). When it expires, ask the user to reconnect.
-- Google’s sign-in script (`https://accounts.google.com/gsi/client`) loads only when the user opens the Google panel or the Add/Edit form, opens an interview, or has Calendar changes waiting.
+- Google’s sign-in script (`https://accounts.google.com/gsi/client`) loads only when the user opens the login page (§20), the Google panel or the Add/Edit form, opens an interview, or has Calendar changes waiting.
 - **Disconnect** revokes the token. Reloading or closing the page also signs the user out, because the token is only in memory.
-- Until Drive backup is built, the toolbar status button shows "Not connected", "Connected" or "Reconnect" (sign-in expired).
+- **Login with Google** on the login page runs this same sign-in (§20). **Sign out** in the toolbar also revokes the token.
+- Until Drive backup is built, the toolbar status button shows "Not connected", "Connected" or "Reconnect" (sign-in expired, or the page was reloaded after Google was connected in this session, §20).
 - The code is in `src/google.js`.
 
 ### Drive folder
@@ -328,7 +329,7 @@ Everything in this section is **optional**. A job can sit in any Interview sub-s
 - **`lucide-react`** for clean, SF Symbols-like line icons
 - **`react-router-dom`** for the Board and Report views
 - **`jspdf`** + **`jspdf-autotable`** for the PDF report
-- No backend or database server. Job data stays in IndexedDB. External services: Google (`drive.file` for resumes and backup, `userinfo.email` to show the account, optional `calendar.app.created` for interview events) and, optionally, the Telegram Bot API (§19). No proxy or server for Telegram.
+- No backend or database server. Job data stays in IndexedDB. External services: Google (`drive.file` for resumes and backup, `userinfo.email` to show the account, optional `calendar.app.created` for interview events) and, optionally, the Telegram Bot API (§19). In production, Telegram goes through the server function `api/telegram.js`, so the bot token stays on the server (approved by the user on 5 Dec 2026, replacing the earlier "no proxy or server" rule).
 - Google Calendar and Drive are called with `fetch` against their REST APIs using the in-memory access token. No extra Google client library.
 - Responsive layout, usable on laptop and tablet.
 - Tests: `npm test` runs `tests/*.test.mjs` with Node's built-in test runner (no test library). Browser checks use Playwright from outside the project; it is not a project dependency.
@@ -360,7 +361,11 @@ VITE_TELEGRAM_AUTO_CHECK_MINUTES=15
 ```
 
 - `.env.example` exists since 5 Dec 2026, but the `.env*` rule in `.gitignore` also ignores it. It is committed only once `!.env.example` is added to `.gitignore` (open decision, §18).
-- **Every `VITE_*` value is copied into the JavaScript the browser downloads.** A build made with `VITE_TELEGRAM_BOT_TOKEN` set contains the token in plain text (a local `dist/` does). Never set the Telegram token in Vercel: anyone opening the site could read it.
+- **Every `VITE_*` value is copied into the JavaScript the browser downloads.** A build made with `VITE_TELEGRAM_BOT_TOKEN` set contains the token in plain text (a local `dist/` does). **Never** add `VITE_TELEGRAM_BOT_TOKEN` to Vercel: anyone opening the site could read it.
+- **Vercel → Environment Variables (Production), set 5 Dec 2026:**
+  - `TELEGRAM_BOT_TOKEN` (Secret, server-only) and `TELEGRAM_CHAT_ID`: read only by `api/telegram.js`, never put into the page.
+  - `VITE_TELEGRAM_API=/api/telegram`, `VITE_TELEGRAM_CHAT_ID`, `VITE_TELEGRAM_LINK_BASE`, `VITE_TELEGRAM_AUTO_CHECK_MINUTES`: not secret; they tell the page to use the server function.
+- `VITE_TELEGRAM_API` is set in Vercel only. Locally the page uses the token from `.env.local` directly.
 - Process environment variables override `.env.local`, including empty values. Test servers use this to run with a fake or empty token.
 
 `vite.config.js` locks the port so the Google authorized origin always matches:
@@ -376,7 +381,7 @@ export default defineConfig({
 ```
 
 - `.gitignore` must include `node_modules`, `dist` and `*.local`.
-- `vercel.json` has a rewrite to `index.html` so refreshing `/report` works on Vercel.
+- `vercel.json` rewrites every path except `/api/…` to `index.html` (`"/((?!api/).*)"`), so refreshing `/report` works and the server function is reachable.
 - `.vercelignore` keeps `docs` out of the Vercel upload. Vercel's own default ignore list already leaves out `.env.local`, `.env.*.local`, `.vercel` and `node_modules`. `dist/` **is** uploaded, so it must not contain a token when deploying (§16).
 - Google Cloud authorized JavaScript origins: `http://localhost:6266` and `https://jafar-job-tracker.vercel.app`, exact match, no trailing slash.
 - Google Cloud: **Google Drive API** and **Google Calendar API** must be enabled.
@@ -429,7 +434,7 @@ export default defineConfig({
 Used as the glowing left-border accent and soft tint on cards, a coloured top edge, tint and header glow on each column, a solid gradient pill for the column count, and tinted Summary tiles. In charts, always label bars with the stage name and count, so colour is never the only signal.
 
 ### Components
-- **Toolbar:** sticky translucent top bar with the app title, search, sort control, theme toggle, **Import**, **Export**, the **Google Drive status button**, **Report** and an **Add Job** button.
+- **Toolbar:** sticky translucent top bar with the app title, search, sort control, theme toggle, **Import**, **Export**, the **Google Drive status button**, **Report**, **Sign out** (§20) and an **Add Job** button.
 - **Search:** Spotlight-style pill with a magnifier icon and a `⌘K` / `Ctrl+K` shortcut to focus.
 - **Sort:** iOS segmented control (**Newest | Oldest**) with a sliding selection.
 - **Theme toggle:** iOS-style switch (green when on) or sun/moon button.
@@ -519,7 +524,7 @@ Only when the user says **"deploy"**.
 1. Before uploading:
    - Confirm `.env.local` stays out of the upload (Vercel's default ignore list covers it).
    - Rebuild `dist/` without the token (`VITE_TELEGRAM_BOT_TOKEN= VITE_TELEGRAM_CHAT_ID= VITE_TELEGRAM_LINK_BASE= npm run build`), because `dist/` is uploaded. Check that no uploadable file contains a token pattern (digits, a colon, then 35 letters/digits/`-`/`_`); the fake token in `tests/` is the only expected match.
-   - List Vercel's environment variable **names** (`vercel env ls`) to confirm no Telegram token is there. Don't change them.
+   - List Vercel's environment variable **names** (`vercel env ls`): `TELEGRAM_BOT_TOKEN` must be a Secret and `VITE_TELEGRAM_BOT_TOKEN` must not exist. Don't change them unless the user asks.
 2. From the project folder, run `vercel deploy --prod` (remote build only; never deploy a locally built `dist`, never `--prebuilt`).
 2. **Don't change** Vercel project settings, the domain or environment variables. Don't create a new Vercel project. `VITE_GOOGLE_CLIENT_ID` is set in Vercel for Production (added 4 Dec 2026, §12).
 3. The production URL must be **https://jafar-job-tracker.vercel.app**. If the CLI shows a different "Aliased" URL, stop and report it.
@@ -530,7 +535,8 @@ Only when the user says **"deploy"**.
 - Refreshing on `/report` still loads (no 404).
 - Interview cards show "Add date"; the date and time pickers open.
 - Download **every** live JavaScript file and search them for the token pattern. Report only Pass/Fail and never print a match. If a token is found, run `vercel rollback` at once and tell the user to revoke the token in BotFather. Note: `vercel.json` rewrites unknown paths to `index.html` with status 200, so take chunk names from the live files themselves and discard any "JS" download that is really HTML.
-- The Telegram section shows "Telegram not configured" and the site makes no Telegram requests.
+- The Telegram section shows "Watching your Telegram channel", "Kept on the server" and a "Last checked" time; the page calls only `/api/telegram`, never `api.telegram.org`.
+- `GET /api/telegram?method=getUpdates` answers `ok` with no token in the response; `?method=deleteWebhook` is refused (400).
 - Mark Google sign-in, Drive, Calendar and the real Telegram check as **"Needs manual test"**. The user tests them.
 
 ### If something breaks after deploy
@@ -590,29 +596,45 @@ Only when the user says **"deploy"**.
 - [ ] Two tabs never poll at the same time (no 409)
 - [ ] Export carries the Telegram job fields but never the token or Telegram settings; old export files still import
 - [ ] The live JavaScript contains no bot token
+- [ ] Production: posts arrive through `/api/telegram`; requests carry no token and no offset; the same posts on a later check add no duplicates; Settings shows "Kept on the server"
 
 ---
 
-## 18. Current status (5 Dec 2026)
+## 18. Current status (6 Dec 2026)
 
 ### Live release
-- https://jafar-job-tracker.vercel.app, deployed **5 Dec 2026, 5:01 PM IST** (`jafar-job-tracker-5cky1v2oq`). Adds Telegram leads (§19). On the live site Telegram shows "Telegram not configured", because Vercel has no Telegram variables (on purpose, §12).
-- Previous release, for `vercel rollback`: `jafar-job-tracker-4etk2rlg5` (4 Dec, 7:10 AM IST): bubbles removed, calm light mode. Same database version (2). Before that: `jafar-job-tracker-c1ejf87po` (4 Dec, 1:46 AM IST), then `jafar-job-tracker-q0820v6b4` (before the restyle).
+- https://jafar-job-tracker.vercel.app, deployed **6 Dec 2026, 4:09 PM IST** (`jafar-job-tracker-p8gs6oh50`): the **Login page** (§20). Database version 2, Telegram code unchanged. Verified before deploy: build, `npm test` 37/37, 63 login/feature browser checks and 19 interview/Telegram checks (direct, server and not-configured modes). Verified live: 17 unmocked checks, the 63-check login suite with Google mocked, no token in any of the 6 live JavaScript files, `/api/telegram` ok with `no-store` and no token, `deleteWebhook` refused (400), `/`, `/login`, `/report` load directly.
+- Previous release, for `vercel rollback`: `jafar-job-tracker-p0c9lyh5k` (5 Dec, 6:13 PM IST, no login page).
+- Found while verifying (not caused by the login, not fixed): when the page is loaded twice within about a second, the second load can skip its Telegram check, because the first page still holds the one-tab lock (§19). It catches up when the tab is shown again (verified live: 0 → 28 cards) or at the next auto-check. The previous release behaves the same.
+
+### Earlier releases
+- https://jafar-job-tracker.vercel.app, deployed **5 Dec 2026, 6:13 PM IST** (`jafar-job-tracker-p0c9lyh5k`). Two fixes on top of 6:00 PM:
+  - **Seen-mark tied to the channel** (6:10 PM, `aoz41x1xb`): a browser that had checked while the old channel id was set had marked the 13 "Wishlist" posts as seen and never added them (the user's Chrome). The saved offset now stores its chat id and is ignored after a change of channel (or when it has none). Verified live with Chrome's state recreated: 13 cards on the first load, existing jobs untouched, no duplicates.
+  - **Cut-short reads** (6:13 PM): when two requests reach Telegram at the same moment, the others get only the oldest post. The function now compares with `getWebhookInfo`'s `pending_update_count` and reads again (up to 3 reads, short random wait). Live: 4 simultaneous requests went from 3-in-4 short to 1-in-4; a short read is caught up on the next check.
+  - Verified: 37/37 tests, 91/91 browser checks, no token in the live JavaScript or the function's replies.
+- Before that: `jafar-job-tracker-6r1zxcszf` (6:00 PM IST): Role and Company are now filled from each job page's title (read by the server function), plus two link fixes. On the 13 real posts, cards needing details dropped from 12 to 3 (a t.me-only post and two general careers pages). Verified: 35/35 tests, 91/91 browser checks, no token in the live JavaScript or the function's reply, no console errors.
+- Before that: `jafar-job-tracker-fee0upx06` (5:51 PM IST), reading the **"Wishlist" channel** (`-1005879805844`, link base `https://t.me/c/5879805844`), where the bot is an admin. Verified: all 13 waiting posts became Wishlist cards in a test browser (12 marked "Needs details"); no console errors; no token in the live JavaScript.
+- Before that: `jafar-job-tracker-g64uj28sa` (5:37 PM IST). Telegram leads **live in production** through the server function `api/telegram.js` (open, read-only; chosen by the user). The bot token is a Vercel Secret and never reaches the browser.
+- Previous releases, for `vercel rollback`: `jafar-job-tracker-aoz41x1xb` (no re-read), `jafar-job-tracker-6r1zxcszf` (seen-mark not tied to the channel), `jafar-job-tracker-fee0upx06` (no page titles), `jafar-job-tracker-g64uj28sa` (same code, old channel id), `jafar-job-tracker-5cky1v2oq` (5 Dec, 5:01 PM IST; Telegram built but off in production), then `jafar-job-tracker-4etk2rlg5` (4 Dec, 7:10 AM IST; calm light mode), `jafar-job-tracker-c1ejf87po` (4 Dec, 1:46 AM IST), `jafar-job-tracker-q0820v6b4` (before the restyle). All use database version 2. Rolling back doesn't remove the Vercel environment variables.
 - Don't go back to the 10:10 PM release of 3 Dec (`jafar-job-tracker-r19coso1i`): it opens database version 1, so jobs would not load in browsers already on version 2.
-- Git: the Telegram changes are **not committed**. They are in the working folder on branch `job-tracker`; the user commits and pushes.
+- Git: commit `1be82d5` (Telegram leads) is pushed to branch `telegram-integration`; the pull request to `main` is not created yet (GitHub CLI not signed in). The production-mode changes (`api/telegram.js`, `vercel.json`, hook, tests, this file) are **not committed** yet.
 
 ### Verification (5 Dec 2026)
-- **Before deploying, all Pass:** `npm run build`; `npm test` 23/23 (mocked Telegram); 83 browser checks on `http://localhost:6266` with a fake token and mocked Telegram and Google (Telegram flows, not configured, token without chat id, §15 checks, Export/Import, two tabs).
-- **Upload, Pass:** `.env.local` excluded by Vercel's defaults; `dist/` rebuilt without the token; only `VITE_GOOGLE_CLIENT_ID` is set in Vercel.
-- **Live site, all Pass:** alias is https://jafar-job-tracker.vercel.app; no token in any of the 6 live JavaScript files; `/` and `/report` (direct visit) load with no console errors; Interview "Add date" and the date/time pickers work; Telegram shows "Telegram not configured" and makes no requests.
+- **Before deploying, all Pass:** `npm run build`; `npm test` 29/29 (mocked Telegram, including the server function); 91 browser checks on `http://localhost:6266` with a fake token and mocked Telegram and Google (Telegram flows, production mode through a mocked `/api/telegram`, not configured, token without chat id, §15 checks, Export/Import, two tabs).
+- **Upload, Pass:** `.env.local` excluded by Vercel's defaults; `dist/` rebuilt without the token; `TELEGRAM_BOT_TOKEN` stored as a Secret; no `VITE_TELEGRAM_BOT_TOKEN` in Vercel.
+- **Live site, all Pass:** alias is https://jafar-job-tracker.vercel.app; no token in any of the 6 live JavaScript files or in the function's response; `/api/telegram` answers `ok` with `Cache-Control: no-store`; `deleteWebhook` refused; `/` and `/report` (direct visit) load with no console errors; Interview "Add date" and the pickers work; Telegram section shows "Watching your Telegram channel", "Kept on the server" and a "Last checked" time; the page never calls Telegram directly.
+- Telegram diagnostics (read-only, 5 Dec): the token is valid (bot `@jafar_02bot`), no webhook is set, the chat id matches the link base, but the bot was not a member of the first configured channel (`-1003589081553`); it is an admin of the "Wishlist" channel (`-1005879805844`), so Vercel was switched to that channel at 5:51 PM. `.env.local` still has the old id (the user updates it).
 - Telegram's Bot API allows browser calls for plain GET requests (`access-control-allow-origin: *`) but answers preflight requests with 501, so the app sends only plain GETs with query parameters.
 - Earlier (4 Dec): 40 app checks, 71 upload/Calendar/required-field checks, 53 feature checks, 18 sign-in checks, 16 resume-pill checks, 18 look-and-motion checks; contrast of 66 sampled texts meets WCAG AA (pop-ups not sampled).
-- **Needs manual test:** the real Telegram check with the user's token (local only; the first check imports the posts from about the last 24 hours, so delete any test cards afterwards); real Google sign-in, Drive and Calendar; how both themes look and feel; the user's own saved jobs; Safari.
-- Test notes: in a 1440 px window the six columns are wider than the screen and dragging near an edge scrolls the board; tests use 1920 px or reset the scroll. Known limit: reloading within a few milliseconds of clicking "Stages ▾" can lose that choice.
+- **Needs manual test:** a real post arriving after the bot is added as an admin; real Google sign-in, Drive and Calendar; how both themes look and feel; the user's own saved jobs; Safari.
+- Each browser keeps its own job list (IndexedDB per browser). `open <url>` on this Mac opens **Safari** (no default browser set); the user's real data is in **Chrome**.
+- Test notes: in a 1440 px window the six columns are wider than the screen and dragging near an edge scrolls the board; tests use 1920 px or reset the scroll. Known limit: reloading within a few milliseconds of clicking "Stages ▾" can lose that choice. Node 26's `fetch` can fail on localhost sockets (`setTypeOfService EINVAL`); test scripts use `node:http` for health checks.
 
 ### Configuration
 - `VITE_GOOGLE_CLIENT_ID` is set in `Job_Tracker/.env.local` and in Vercel (Production).
-- The four `VITE_TELEGRAM_*` values are set in `Job_Tracker/.env.local` only. Keep them out of Vercel (§12).
+- The four `VITE_TELEGRAM_*` values are set in `Job_Tracker/.env.local` (local, direct mode).
+- Vercel Production has `TELEGRAM_BOT_TOKEN` (Secret), `TELEGRAM_CHAT_ID`, `VITE_TELEGRAM_API`, `VITE_TELEGRAM_CHAT_ID`, `VITE_TELEGRAM_LINK_BASE`, `VITE_TELEGRAM_AUTO_CHECK_MINUTES` (§12).
+- **Don't run the local Telegram check while production is live:** the local app confirms posts on Telegram, after which production never sees them. Remove `VITE_TELEGRAM_BOT_TOKEN` from `.env.local` (or don't open the local app) to keep only production reading.
 - `.vercelignore` lists only `docs`; Vercel's defaults cover `.env.local`.
 - The Google Cloud settings in §12 (Drive API, Calendar API, scopes, test user) have not been checked.
 
@@ -624,7 +646,7 @@ Only when the user says **"deploy"**.
 - Report page with PDF export
 - Calm light and vivid dark themes, live background, JSON export/import
 - Google sign-in, resume upload to `Job_Tracker_Resumes`, and Calendar sync (create, update, delete, On Hold question, retry)
-- Telegram leads (§19): automatic Wishlist cards, "Needs details" badge, Telegram settings section, `npm test`
+- Telegram leads (§19): automatic Wishlist cards, "Needs details" badge, Telegram settings section, `npm test`; live in production through `api/telegram.js`
 - `.env.example` (ignored by Git until `!.env.example` is added to `.gitignore`)
 
 ### Not built yet
@@ -634,7 +656,7 @@ Only when the user says **"deploy"**.
 - A favicon (local servers report a 404 for `/favicon.ico`).
 
 ### Open decisions (waiting for the user)
-1. **Telegram in production.** Setting `VITE_TELEGRAM_BOT_TOKEN` in Vercel would make the token public. Recommended: keep Telegram local-only.
+1. *(Decided 5 Dec 2026: production through an open, read-only server function.)*
 2. **`.env.example` in Git.** Add `!.env.example` to `.gitignore` so it can be committed.
 3. **Link icon on cards.** The "LinkedIn URL" field accepts any link, but cards always show a LinkedIn icon labelled "Open LinkedIn job", which mislabels Workable, Lever and t.me links. Proposed fix: LinkedIn icon only for linkedin.com, otherwise a plain link icon labelled "Open job link". Not applied.
 
@@ -649,7 +671,21 @@ Only when the user says **"deploy"**.
 
 ## 19. Telegram leads (added 5 Dec 2026)
 
-Job posts in the user's **private Telegram channel** are added to **Wishlist** automatically, with no Add/Save step. The bot is an admin of the channel. Code: `src/telegram.js` (logic, no React), `src/useTelegram.js` (timers and wiring), `src/TelegramSection.jsx` (settings). Tests: `tests/telegram.test.mjs`.
+Job posts in the user's **private Telegram channel** are added to **Wishlist** automatically, with no Add/Save step. The bot must be an admin of the channel. Code: `src/telegram.js` (logic, no React), `src/useTelegram.js` (timers and wiring), `src/TelegramSection.jsx` (settings), `api/telegram.js` (production server function). Tests: `tests/telegram.test.mjs`.
+
+### Two modes
+- **Local (direct):** with `VITE_TELEGRAM_BOT_TOKEN` in `.env.local`, the page calls the Bot API itself, with offsets (posts are confirmed on Telegram once saved). Everything below applies.
+- **Production (server function, since 5 Dec 2026):** with no token in the page and `VITE_TELEGRAM_API=/api/telegram`, the page calls `GET /api/telegram?method=getUpdates`. The function holds `TELEGRAM_BOT_TOKEN` (Secret) and `TELEGRAM_CHAT_ID`, and:
+  - is **read-only**: it never sends an offset, so it never confirms or deletes posts, and its public address can't be used to remove them. Telegram drops posts after about 24 hours on its own.
+  - allows only `GET` and `getUpdates` (anything else → 400/405); answers 503 when not set up; `Cache-Control: no-store`.
+  - returns only posts from the configured chat, trimmed to the fields the app reads (no file ids, no author details beyond the forwarded-from name). Other updates return only their `update_id`.
+  - retries a 409 caused by two readers at the same moment (up to 2 times), and reads again when fewer posts came back than `getWebhookInfo` reports waiting (Telegram cuts simultaneous reads short); passes 429 `retry_after` and `migrate_to_chat_id` through; removes the token from every error.
+  - The page keeps the saved offset only as a "seen up to here" mark, stored with its chat id (`telegram.chatId`) and ignored after a change of channel: it skips posts it has already handled, reads one page per check (up to 100 waiting posts), and never pauses on a 409 unless a webhook causes it. **Detect chat** and **Delete webhook** are not available in this mode. Settings show "Kept on the server".
+  - Open by the user's choice: anyone who finds the address can read the channel's job posts from the last 24 hours; the token stays secret.
+  - **Job page titles (since 5 Dec 2026, 6:00 PM):** for each post with a job link (tracking removed), the function reads the page's `<title>`, `og:title` and `og:site_name`: 4 s timeout, at most ~400 KB, HTML only, up to 50 pages per call, 8 at a time, never `localhost` or private-network addresses. Links come only from the channel, never from the request. The page then fills Role and Company from formats such as "Job Application for *Role* at *Company*" (Greenhouse), "*Role* @ *Company*" (Ashby, Deel), "*Role* - *Company*" (Workable), og:title + site name (SmartRecruiters) and "*Company* hiring *Role* in …" (LinkedIn). A general careers page gives the company only.
+  - Order for each field: a "Company:"/"Role:" line in the post → the job page title → the link → the hiring platform.
+  - Telegram cards that still say "Needs details" are filled in on later checks when the page gives the missing value; only fields that still read exactly "Needs details" change, never typed text.
+- Local and production must not both read: local confirmations remove posts before production sees them.
 
 ### Configuration
 - `VITE_TELEGRAM_BOT_TOKEN`, `VITE_TELEGRAM_CHAT_ID` (e.g. `-100…`), `VITE_TELEGRAM_LINK_BASE` (e.g. `https://t.me/c/<id>`), `VITE_TELEGRAM_AUTO_CHECK_MINUTES` (default 15), read with `import.meta.env`.
@@ -668,7 +704,7 @@ Job posts in the user's **private Telegram channel** are added to **Wishlist** a
 ### Which posts become cards
 - A **job lead** has a URL, a "Company" / "Role" / "Job Title" line, or an image. Plain chat messages are ignored.
 - **Links:** from the text and from `url` and `text_link` (hidden hyperlink) entities. Several links → **one** card with the first non-Telegram link. `utm_*` parameters are stripped.
-- **Company and Role:** from "Company:" / "Client:" / "Role:" / "Job Title:" lines (a leading emoji or bullet is allowed); else from the link slug, split on `-at-` (e.g. `.../remote-qa-engineer-in-india-at-accurant-international` → Role "Remote QA Engineer In India", Company "Accurant International"), dropping id-like parts and title-casing (QA, SDET and similar stay upper case); else the company from the hiring platform's subdomain or first path segment (Freshteam, Workable, Lever, Greenhouse, Ashby and others). A subdomain such as `remotestar-team` gives "Remotestar", because the capital S can't be inferred. Filler captions such as "Photo from <name>" are ignored.
+- **Company and Role:** from "Company:" / "Client:" / "Role:" / "Job Title:" lines (a leading emoji or bullet is allowed); in production next from the job page title (see "Two modes"); else from the link slug, split on `-at-` (e.g. `.../remote-qa-engineer-in-india-at-accurant-international` → Role "Remote QA Engineer In India", Company "Accurant International"), dropping id-like parts and title-casing (QA, SDET and similar stay upper case; on boards such as Ashby, Deel, Lever and Greenhouse the company segment of the link is never used as the role); else the company from the hiring platform's subdomain or first path segment (Freshteam, Workable, Lever, Greenhouse, Ashby and others). A subdomain such as `remotestar-team` gives "Remotestar", because the capital S can't be inferred. Filler captions such as "Photo from <name>" are ignored.
 - **URL field** (the existing LinkedIn URL field) = the job link; with no link, `VITE_TELEGRAM_LINK_BASE/<message_id>`. The Follow-up link and Follow-up since are **never** filled, so no Pending badge appears on Wishlist cards (§8).
 - **Salary** only from a "Salary" line. **Resume used** = None. **Status** = Wishlist. Date applied and the first history entry are the same as for a job added from the form.
 - **Notes** = "Source: Telegram channel" (or "Source: <forwarded-from name> (Telegram)") plus the first 200 characters of the post.
@@ -683,3 +719,53 @@ Job posts in the user's **private Telegram channel** are added to **Wishlist** a
 - "Last checked: <time>" and "N added automatically · N need details".
 - Errors appear in the section with the existing row-error style.
 
+---
+
+## 20. Login page (added 6 Dec 2026)
+
+A login page in front of the Board and the Report. Design: the "Login page" artboard in the design canvas (https://claude.ai/artifact/CmiFUkKAN17FKUg3ZCaYGC), with a dark version that follows the app theme. Code: `src/LoginPage.jsx`, `src/login.css`, `src/session.js`; routes in `src/App.jsx`.
+
+### Routes
+- `/login` is the login page. `/` is the Dashboard (Board); `/report` is unchanged.
+- Not logged in for this browser session: `/` and `/report` redirect to `/login`. Logged in: `/login` redirects to `/`.
+- The flag is `sessionStorage` key **`jt_logged_in`**: `1` (logged in) or `google` (logged in, and Google was connected in this session). Not a credential. It ends when the tab closes. No new IndexedDB store or index; the database stays at version 2.
+- `vercel.json` already rewrites every non-API path to `index.html`, so `/login`, `/` and `/report` load on refresh in production.
+
+### Part 1: Username and password (dummy)
+- Fields **Username**, **Password** and a **Submit** button; Enter also submits.
+- Nothing is read, validated, stored or sent: any value, or empty fields, opens the Dashboard. The inputs have no `name` and the form never submits to a URL, so nothing typed reaches localStorage, sessionStorage, IndexedDB, logs, the address bar or Export.
+- This login does **not** connect Google. The board works fully without it (§10).
+
+### Part 2: Login with Google (real)
+- **Login with Google** runs the existing connect flow in `src/google.js` (token client, pop-up), with the same scopes: `drive.file` and `userinfo.email`. Calendar stays incremental (§9). The Client Secret is never used.
+- Google's script loads when the login page opens, so the pop-up isn't blocked.
+- On success the `Job_Tracker_Resumes` folder is found or created in Drive (the login code passes no saved folder id and writes no settings; uploads save the id as before), then the Dashboard opens with the toolbar showing **Connected** and the panel **"Connected as <email>"**. Resume upload works without a second Connect click.
+- On failure (pop-up blocked, access denied, pop-up closed / `origin_mismatch`, network, or the Drive folder can't be prepared) the user stays on `/login` with the plain-language message. If the folder step fails, the new token is revoked, so the toolbar never shows Connected after a failed login.
+
+### Toolbar
+- Google status button: dummy login → **Not connected**; Google login → **Connected** at once; failed or cancelled → never Connected; reload after a Google login → **Reconnect** (the token is gone); Disconnect or Sign out → **Not connected**.
+- **Sign out**: clears `jt_logged_in`, revokes the Google token, closes any open pop-up and returns to `/login`. It never touches IndexedDB, localStorage or job data.
+
+### Data safety
+- The login code reads and writes only `jt_logged_in`. It never reads, writes, clears or deletes jobs, resumes or settings, and calls no `clear()`, `deleteDatabase()` or bulk delete.
+- Telegram is unchanged: it keeps running as before, and its offset, server function and duplicate check are untouched.
+
+### Status (6 Dec 2026)
+- Built, checked and **deployed 6 Dec 2026, 4:09 PM IST** (`jafar-job-tracker-p8gs6oh50`, §18). **Not committed.**
+- Known layout point: at 1440 px the toolbar was already full (1366 of 1368 px), so **Add Job** wraps onto a second row with Sign out added. At 1920 px it fits on one row.
+- **Needs manual test:** real Google sign-in from the login page, and a real resume upload after it.
+
+### Acceptance
+- [ ] Signed out, the app opens `/login`; `/` and `/report` redirect there
+- [ ] Submit with any text, or empty fields, opens the Dashboard
+- [ ] Nothing typed is stored (IndexedDB, localStorage, sessionStorage, Export)
+- [ ] Dummy login: toolbar "Not connected"; resume upload shows "Connect Google Drive", not a dead click
+- [ ] Google login: toolbar "Connected", panel "Connected as <email>", no second Connect click
+- [ ] After a Google login, a resume uploads to `Job_Tracker_Resumes`
+- [ ] Blocked pop-up or denied access keeps the user on `/login` with a clear message
+- [ ] Reload: still logged in for the session; toolbar shows "Reconnect"
+- [ ] Sign out clears the flag and Google, returns to `/login`, all jobs still there
+- [ ] All existing jobs identical before and after the whole login flow
+- [ ] Light and dark login both readable
+- [ ] `npm run build` and `npm test` pass; no console errors; no token in any built JavaScript
+- [ ] Existing features still work: add, edit, delete, drag, Export/Import, Report, Telegram
